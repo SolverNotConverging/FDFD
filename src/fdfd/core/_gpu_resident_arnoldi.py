@@ -9,8 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ._gpu_validation import positive_integer, positive_real
 from .errors import ConfigurationError, SolverError
+from .validation import positive_integer, positive_real
 
 
 def check_resident_available():

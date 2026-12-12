@@ -26,6 +26,7 @@ import numpy as np
 import scipy.sparse.linalg  # noqa: F401  (sparse.linalg.norm)
 from scipy import sparse
 from scipy.sparse.linalg import LinearOperator, eigs, splu
+from threadpoolctl import threadpool_limits
 
 from .errors import BackendCapabilityError, ConfigurationError, SolverError
 
@@ -129,20 +130,28 @@ def _perturbed(sigma):
 
 def _factorize(A, B, sigma):
     shifted = (A - sigma * B).tocsc() if B is not None else (A - sigma * sparse.eye(A.shape[0])).tocsc()
-    return splu(shifted)
+    # A real shift of a lossless pencil permits real LU and real Arnoldi.
+    # Retain the complex path for PML, lossy media and nonzero Bloch phase.
+    if not shifted.data.imag.any() and (B is None or not B.data.imag.any()):
+        shifted = shifted.real.copy()
+    return splu(shifted), shifted.dtype
 
 
 def _arpack(A, B, *, k, sigma, tol, ncv, v0):
     try:
-        factor = _factorize(A, B, sigma)
+        factor, dtype = _factorize(A, B, sigma)
     except RuntimeError as exc:
         if "singular" not in str(exc).lower():
             raise
         sigma = _perturbed(sigma)
         try:
-            factor = _factorize(A, B, sigma)
+            factor, dtype = _factorize(A, B, sigma)
         except RuntimeError as again:
             raise SolverError("The shifted operator is singular; choose a different guess.") from again
+    if dtype.kind == "f":
+        B = None if B is None else B.real
+        if v0 is not None:
+            v0 = np.real(v0) if np.any(np.real(v0)) else np.imag(v0)
     if B is None:
         matvec = factor.solve
     else:
@@ -150,11 +159,12 @@ def _arpack(A, B, *, k, sigma, tol, ncv, v0):
         def matvec(vector):
             return factor.solve(B @ vector)
 
-    operator = LinearOperator(A.shape, dtype=np.complex128, matvec=matvec)
+    operator = LinearOperator(A.shape, dtype=dtype, matvec=matvec)
     theta, vectors = eigs(operator, k=k, which="LM", tol=tol, ncv=ncv, v0=v0)
     return sigma + 1.0 / theta, vectors
 
 
+@threadpool_limits.wrap(limits=1, user_api="blas")
 def solve(
     A,
     B=None,
@@ -220,7 +230,16 @@ def solve(
             random_seed=random_seed,
             device=device,
         )
-    if method == "refined":
+    if k == A.shape[0] - 1:
+        # ARPACK cannot recover all but one eigenpair from a LinearOperator.
+        from scipy.linalg import eig
+
+        values, vectors = eig(A.toarray(), None if B is None else B.toarray())
+        indices = np.argsort(abs(values - sigma))[:k]
+        if not np.all(np.isfinite(values[indices])):
+            raise SolverError("This pencil has too few finite eigenvalues.")
+        values, vectors = values[indices], vectors[:, indices]
+    elif method == "refined":
         from ._refined import solve_generalized
 
         mass = B if B is not None else sparse.eye(A.shape[0], format="csc", dtype=np.complex128)

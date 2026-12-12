@@ -1,15 +1,10 @@
 FDFD CUDA versus SciPy benchmark
 ================================
 
-Measured on 16 October 2026 using FDFD 2.1.1. This page is the
-current RTX 4070 Laptop / i9 reference for the resident CUDA implementation.
-It supersedes earlier local CPU/GPU laptop performance reports. Historical
-Titan RTX measurements and hybrid-versus-resident controls are separate experiments.
-
-Backend policy update: these recorded measurements explicitly selected the
-resident GPU path. They remain reproducible with ``gpu`` (FDFD also accepts
-``cuda``). Current ``auto`` selects hybrid GPU Arnoldi/CPU Ritz, then warns
-before CPU fallback; the timing snapshots below are unchanged.
+These historical results were measured on 16 October 2026 using FDFD
+2.1.1. They describe the resident CUDA and SciPy implementations at the
+commits below. FDFD 3.0 changes CPU execution, selection and automatic
+backend policy. See :doc:`../acceleration` for current options.
 
 Machine and software
 --------------------
@@ -42,7 +37,7 @@ and compiler caches are warmed globally. Adaptive refinement is disabled.
 Waveguides and FEM periodic 2D retain production Krylov defaults. FDFD periodic
 2D and FEM periodic 3D use ``ncv=96`` on both backends. FEM physical filters request
 extra eigenpairs; GPU refined Arnoldi and CPU ARPACK perform different extraction
-and convergence work. These are measurements of the current public implementations.
+and convergence work. These are measurements of the recorded versions.
 
 The **eigenvalue stage** includes sparse factorization, iteration, dense Ritz work
 and final eigenpair export. FDFD also includes its original-pencil backward-error

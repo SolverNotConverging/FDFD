@@ -26,7 +26,7 @@ def test_2d_fields_obey_the_longitudinal_maxwell_equation(polarization, tmp_path
         frequency=30e9, x_range=(0.0, 8e-3), z_range=(0.0, 6e-3), background_material=LOSSY
     )
     solver.mesh(resolution=(10, 8))
-    result = solver.solve(num_modes=2, polarization=polarization, guess=1.4)
+    result = solver.solve(num_modes=2, polarization=polarization, neff_guess=1.4)
     kernel = solver._kernel
     assert result.metadata["polarizations"] == (polarization,) * 2
     assert set(result.fields) == {"Ex", "Ey", "Ez", "Hx", "Hy", "Hz"}
@@ -79,7 +79,7 @@ def test_longitudinal_field_vanishes_on_conductor_constraints(polarization, boun
     solver = fdfd.PeriodicModeSolver2D(frequency=30e9, x_range=(0.0, 8e-3), z_range=(0.0, 6e-3))
     solver.add_rectangle(x_range=(0.0, 800e-6), z_range=(0.0, 6e-3), material=boundary)
     solver.mesh(resolution=(10, 8), subpixels=1)
-    result = solver.solve(num_modes=1, polarization=polarization, guess=0.8)
+    result = solver.solve(num_modes=1, polarization=polarization, neff_guess=0.8)
     constrained = solver._kernel.materials_and_masks()[1][name]
     assert np.any(constrained)
     np.testing.assert_array_equal(result.fields[name][constrained], 0.0)
@@ -87,6 +87,7 @@ def test_longitudinal_field_vanishes_on_conductor_constraints(polarization, boun
 
 def test_3d_returns_all_six_fields_obeying_maxwell():
     solver = fdfd.PeriodicModeSolver3D(
+        boundary=materials.PMC,
         frequency=30e9,
         x_range=(0.0, 8e-3),
         y_range=(0.0, 7e-3),
@@ -94,7 +95,7 @@ def test_3d_returns_all_six_fields_obeying_maxwell():
         background_material=LOSSY,
     )
     solver.mesh(resolution=(4, 4, 4))
-    result = solver.solve(num_modes=2, guess=1.3)
+    result = solver.solve(num_modes=2, neff_guess=1.3)
     kernel = solver._kernel
     for name, values in result.fields.items():
         assert values.shape == (*kernel.field_shapes[name], 2) and np.isfinite(values).all()
@@ -120,9 +121,9 @@ def test_both_polarizations_are_merged_nearest_to_the_guess():
         frequency=30e9, x_range=(0.0, 8e-3), z_range=(0.0, 6e-3), background_material=LOSSY
     )
     solver.mesh(resolution=(10, 8))
-    te = solver.solve(num_modes=3, polarization="TE", guess=1.4)
-    tm = solver.solve(num_modes=3, polarization="TM", guess=1.4)
-    both = solver.solve(num_modes=3, polarization="both", guess=1.4)
+    te = solver.solve(num_modes=3, polarization="TE", neff_guess=1.4)
+    tm = solver.solve(num_modes=3, polarization="TM", neff_guess=1.4)
+    both = solver.solve(num_modes=3, polarization="both", neff_guess=1.4)
     pool = np.r_[te.neff, tm.neff]
     expected = pool[np.argsort(abs(pool - 1.4), kind="stable")][:3]
     np.testing.assert_allclose(np.sort_complex(both.neff), np.sort_complex(expected), rtol=1e-10)
@@ -190,9 +191,18 @@ def test_leaky_wave_cell_matches_refined_fem_reference():
         x_range=(0.0, 1.27e-3), z_range=(0.0, 8e-3), material=Material(name="substrate", epsilon=10.2)
     )
     solver.add_rectangle(x_range=(1.27e-3, 1.32e-3), z_range=(1e-3, 2e-3), material=materials.PEC)
-    solver.add_pml(thickness=2.5e-3, sides="x+")
+    solver.add_pml(thickness=2.5e-3, direction="x+")
     solver.mesh(resolution=(200, 80))
-    result = solver.solve(num_modes=4, polarization="TM", guess=0.0, tol=1e-9, ncv=36)
+    result = solver.solve(
+        selection=fdfd.ModeSelection(
+            direction="all", max_pml_fraction=None, max_pml_growth=None, brillouin_zone="extended"
+        ),
+        num_modes=4,
+        polarization="TM",
+        neff_guess=0.0,
+        eigensolver_tolerance=1e-9,
+        ncv=36,
+    )
     assert result.info.converged
     # FEM P1 (100 um edges, no refinement); the benchmark records convergence.
     expected = np.array(
@@ -218,11 +228,18 @@ def test_uniform_tem_mode_and_dimensionless_pml():
     )
     solver.mesh(resolution=(12, 9))
     np.testing.assert_allclose(
-        solver.solve(num_modes=1, polarization="TM", guess=1.48).neff, [1.5], atol=1e-9
+        solver.solve(
+            num_modes=1,
+            selection=fdfd.ModeSelection(brillouin_zone="extended"),
+            polarization="TM",
+            neff_guess=1.48,
+        ).neff,
+        [1.5],
+        atol=1e-9,
     )
     for frequency in (10e9, 30e9):
         solver = fdfd.PeriodicModeSolver2D(frequency=frequency, x_range=(0.0, 10e-3), z_range=(0.0, 8e-3))
-        solver.add_pml(thickness=2.5e-3, sides="x+", strength=5.0)
+        solver.add_pml(thickness=2.5e-3, direction="x+", sigma_max=5.0)
         solver.mesh(resolution=(20, 8))
         np.testing.assert_allclose(solver._kernel.cell_eps_r_yy[-1], 1.0 - 5j * 0.9**3)
 
@@ -232,7 +249,7 @@ def test_periodic_axis_cannot_carry_a_pml():
         frequency=20e9, x_range=(0.0, 1.0), y_range=(0.0, 1.0), z_range=(0.0, 1.0)
     )
     with pytest.raises(fdfd.BackendCapabilityError):
-        solver.add_pml(thickness=0.1, sides="z")
+        solver.add_pml(thickness=0.1, direction="z")
 
 
 def test_failed_residual_check_raises_solver_error(monkeypatch):
@@ -246,7 +263,7 @@ def test_failed_residual_check_raises_solver_error(monkeypatch):
 
     monkeypatch.setattr(eigs, "solve", inaccurate)
     with pytest.raises(fdfd.SolverError, match="backward-error"):
-        solver.solve(num_modes=1, guess=0.5)
+        solver.solve(num_modes=1, neff_guess=0.5)
 
 
 @pytest.mark.parametrize("dimension", [2, 3])
@@ -263,7 +280,7 @@ def test_materials_and_coordinates_share_the_z_lattice(dimension):
     for tensor in kernel.cell_tensors():
         for values in tensor:
             values[:] = 3 + np.sin(2 * np.pi * z_cells / 8e-3)
-    result = solver.solve(num_modes=1, guess=0.8, tol=1e-9)
+    result = solver.solve(num_modes=1, neff_guess=0.8, eigensolver_tolerance=1e-9)
     materials_, _ = kernel.materials_and_masks()
     for field in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
         z_node = field in ("Ex", "Ey", "Hz")

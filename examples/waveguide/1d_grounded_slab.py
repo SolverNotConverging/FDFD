@@ -1,5 +1,6 @@
 """Surface-wave modes of a grounded dielectric slab, open on top through a PML."""
 
+import sys
 from pathlib import Path
 
 import fdfd
@@ -12,10 +13,11 @@ solver.add_layer(x_range=(3e-3, 4.27e-3), material=fdfd.Material(name="slab", ep
 solver.add_layer(x_range=(2.9e-3, 3e-3), material=materials.PEC, name="ground")
 solver.add_pml(thickness=800e-6)
 solver.mesh(resolution=1000)
-result = solver.solve(device="auto", num_modes=4)
+result = solver.solve(backend="auto", num_modes=4)
 
 print("Effective indices:", result.neff)
-print("Polarizations:", result.metadata["polarizations"])
+print("Polarizations:", result.polarizations)
 OUTPUT.mkdir(parents=True, exist_ok=True)
 result.save(OUTPUT / "modes.h5")
-result.show()
+if "--show" in sys.argv:
+    result.show()

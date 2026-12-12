@@ -1,45 +1,88 @@
-"""``python -m fdfd info``: report the installation and optional accelerators."""
+"""Installation diagnostics, HDF5 archive inspection and desktop viewing."""
 
 import argparse
+from pathlib import Path
+
+from . import __version__
+from .core.errors import FDFDError, PersistenceError
 
 
-def main():
-    from . import __version__
+def _info():
+    from scipy import __version__ as scipy_version
+
     from .core._refined import native_kernels_available
+    from .core.cuda import probe_eigen_available, probe_hybrid_available, require_available
+    from .core.viewer import missing_viewer_dependencies
 
+    print(f"fdfd {__version__}")
+    missing = missing_viewer_dependencies()
+    print("Viewer packages   " + (f"missing {', '.join(missing)} (viewer extra)" if missing else "installed"))
+    print(f"scipy             ready ({scipy_version})")
+    print(f"Compiled CPU Arnoldi kernels available = {native_kernels_available()}")
+    for name, probe in (
+        ("cuDSS direct", require_available),
+        ("cuda-hybrid", probe_hybrid_available),
+        ("cuda-resident", probe_eigen_available),
+    ):
+        try:
+            probe()
+        except Exception as error:
+            # Optional drivers and CUDA libraries can raise vendor-specific errors.
+            print(f"{name:<18}unavailable ({error})")
+            if probe is require_available:
+                print("Both cuda-hybrid and cuda-resident require cuDSS.")
+                break
+        else:
+            print(f"{name:<18}ready")
+
+
+def _inspect(path):
+    """Inspect the archive header without decompressing any field arrays."""
+    import h5py
+
+    from .core.persistence import read_header
+
+    with h5py.File(path, "r") as handle:
+        family, kind = read_header(handle)
+        if not isinstance(handle.get("result"), h5py.Group):
+            raise PersistenceError("Archive has no result.")
+        result = handle["result"]
+        if kind == "sweep" and (not isinstance(result.get("cases"), h5py.Group) or not len(result["cases"])):
+            raise PersistenceError("Archive has no sweep cases.")
+        count = len(result["cases"]) if kind == "sweep" else 1
+        print(f"path={path}")
+        for name in ("schema", "fdfd_version", "units", "time_convention"):
+            print(f"{name}={handle.attrs.get(name, 'unknown')}")
+        print(f"solver_family={family}")
+        print(f"result_kind={kind}")
+        print(f"case_count={count}")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(prog="fdfd", description="FDFD electromagnetic solvers")
     parser.add_argument("--version", action="version", version=f"fdfd {__version__}")
-    parser.add_argument("command", choices=("info",))
-    parser.parse_args()
-    print(f"fdfd {__version__}")
-    print(f"Compiled CPU Arnoldi kernels: {native_kernels_available()}")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("info", help="report the installation and check solver backends")
+    commands.add_parser("view", help="open a solved case or sweep in the desktop viewer").add_argument(
+        "archive", type=Path
+    )
+    commands.add_parser("inspect", help="read an HDF5 archive header and case count").add_argument(
+        "archive", type=Path
+    )
+    args = parser.parse_args(argv)
+    if args.command == "info":
+        _info()
+        return 0
+    path = args.archive.expanduser().resolve()
     try:
-        import cupy
+        if args.command == "view":
+            from .core.viewer import show
 
-        print(f"CuPy: {cupy.__version__}")
-    except ImportError:
-        print("CuPy: not installed (device='cuda' unavailable)")
-    else:
-        try:
-            from .core._cudss import find_cudss_library
-
-            print(f"cuDSS: {find_cudss_library()}")
-            from .core.cuda import probe_eigen_available, probe_hybrid_available, require_available
-
-            require_available()
-            print("cuDSS direct GPU solves: available")
-        except Exception as exc:
-            print(f"CUDA/cuDSS unavailable: {exc}")
+            show(path)
         else:
-            for label, probe in (
-                ("Hybrid CUDA Arnoldi / CPU Ritz", probe_hybrid_available),
-                ("Resident CUDA Arnoldi / Ritz / SVD", probe_eigen_available),
-            ):
-                try:
-                    probe()
-                    print(f"{label}: available")
-                except Exception as exc:
-                    print(f"{label} unavailable: {exc}")
+            _inspect(path)
+    except (FDFDError, OSError, ImportError) as error:
+        parser.error(str(error))
     return 0
 
 

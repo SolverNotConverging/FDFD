@@ -4,7 +4,8 @@ import numpy as np
 
 from .constants import C0
 from .errors import ConfigurationError
-from .materials import Material, _positive, max_index
+from .materials import Material, max_index
+from .validation import positive_real
 
 
 def suggest_resolution(*, frequency, ranges, materials=(), points_per_wavelength=20):
@@ -28,8 +29,8 @@ def suggest_resolution(*, frequency, ranges, materials=(), points_per_wavelength
     tuple of int
         Suitable for ``solver.mesh(resolution=...)``.
     """
-    frequency = _positive(frequency, "frequency")
-    points = _positive(points_per_wavelength, "points_per_wavelength")
+    frequency = positive_real(frequency, "frequency")
+    points = positive_real(points_per_wavelength, "points_per_wavelength")
     if any(not isinstance(material, Material) for material in materials):
         raise ConfigurationError("materials must be Material objects.")
     index = max(1.0, max_index(materials))

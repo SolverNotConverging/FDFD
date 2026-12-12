@@ -119,11 +119,13 @@ def test_solve_restores_exact_zeros_on_constrained_samples(dimension):
         solver.mesh(resolution=(8, 6), subpixels=1)
     else:
         solver = fdfd.PeriodicModeSolver3D(
-            frequency=10e9, x_range=(0.0, 1.0), y_range=(0.0, 1.0), z_range=(0.0, 1.0)
+            boundary=materials.PMC, frequency=10e9, x_range=(0.0, 1.0), y_range=(0.0, 1.0), z_range=(0.0, 1.0)
         )
         solver.add_box(x_range=(0.25, 0.5), y_range=(0.25, 0.5), z_range=(0.0, 1.0), material=materials.PMC)
         solver.mesh(resolution=(5, 5, 4), subpixels=1)
-    result = solver.solve(num_modes=2, guess=0.5)
+    result = solver.solve(
+        selection=fdfd.ModeSelection(direction="all", brillouin_zone="extended"), num_modes=2, neff_guess=0.5
+    )
     _, masks = solver._kernel.materials_and_masks()
     for name, mask in masks.items():
         np.testing.assert_array_equal(result.fields[name][mask], 0.0)
@@ -139,7 +141,12 @@ def test_spatial_eigenvalue_maps_to_exp_plus_iwt_effective_index(monkeypatch):
         return eigs.Eigenpairs(np.array([gamma]), vector, np.zeros(1))
 
     monkeypatch.setattr(eigs, "solve", fake_solve)
-    result = solver.solve(num_modes=1, polarization="TM", guess=1.5)
+    result = solver.solve(
+        selection=fdfd.ModeSelection(direction="all", brillouin_zone="extended"),
+        num_modes=1,
+        polarization="TM",
+        neff_guess=1.5,
+    )
     assert result.neff[0] == pytest.approx(1.5 - 0.02j)
     assert result.beta[0] == pytest.approx(result.k0 * (1.5 - 0.02j))
     assert result.attenuation_constant[0] == pytest.approx(0.02 * result.k0)
@@ -158,9 +165,15 @@ def test_uniform_passive_medium_has_negative_imaginary_neff(dimension):
             boundary=materials.PMC,
         )
         solver.mesh(resolution=(4, 3))
-        result = solver.solve(num_modes=1, polarization="TE", guess=1.03 * np.sqrt(epsilon))
+        result = solver.solve(
+            selection=fdfd.ModeSelection(direction="all", brillouin_zone="extended"),
+            num_modes=1,
+            polarization="TE",
+            neff_guess=1.03 * np.sqrt(epsilon),
+        )
     else:
         solver = fdfd.PeriodicModeSolver3D(
+            boundary=materials.PMC,
             frequency=10e9,
             x_range=(0.0, 1.0),
             y_range=(0.0, 1.0),
@@ -168,7 +181,11 @@ def test_uniform_passive_medium_has_negative_imaginary_neff(dimension):
             background_material=medium,
         )
         solver.mesh(resolution=(3, 3, 2))
-        result = solver.solve(num_modes=1, guess=1.03 * np.sqrt(epsilon))
+        result = solver.solve(
+            selection=fdfd.ModeSelection(direction="all", brillouin_zone="extended"),
+            num_modes=1,
+            neff_guess=1.03 * np.sqrt(epsilon),
+        )
     # A guess just above the top mode (and off its degenerate pole) selects it.
     # In 2D it is the uniform TE wave; the 3D cell's PMC-like transverse
     # closure excludes the uniform TEM wave, so its top mode lies just below.
@@ -184,4 +201,8 @@ def test_fully_constrained_domain_is_rejected_before_the_eigensolve():
     solver.add_rectangle(x_range=(0.0, 1.0), z_range=(0.0, 1.0), material=materials.PEC)
     solver.mesh(resolution=(4, 3))
     with pytest.raises(ValueError, match="unconstrained"):
-        solver.solve(num_modes=1, guess=1.0)
+        solver.solve(
+            selection=fdfd.ModeSelection(direction="all", brillouin_zone="extended"),
+            num_modes=1,
+            neff_guess=1.0,
+        )

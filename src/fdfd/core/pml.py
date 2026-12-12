@@ -17,7 +17,7 @@ import numpy as np
 
 from .constants import C0
 from .errors import BackendCapabilityError, ConfigurationError
-from .materials import _positive
+from .validation import finite_real, positive_integer, positive_real
 
 
 def normalize_sides(sides, axes):
@@ -42,10 +42,10 @@ def normalize_sides(sides, axes):
 
 def validate(*, thickness, sides, strength, order, axes, ranges, all_axes):
     """Check a PML request and return it as a plain dictionary."""
-    thickness = _positive(thickness, "thickness")
-    if isinstance(order, bool) or int(order) != order or order < 1:
-        raise ConfigurationError("PML order must be a positive integer.")
-    if isinstance(strength, bool) or not np.isfinite(strength) or strength < 0:
+    thickness = positive_real(thickness, "thickness")
+    order = positive_integer(order, "PML order")
+    strength = finite_real(strength, "PML strength")
+    if strength < 0:
         raise ConfigurationError("PML strength must be finite and nonnegative.")
     sides = normalize_sides(sides, axes)
     for axis in {side[0] for side in sides}:
@@ -53,7 +53,7 @@ def validate(*, thickness, sides, strength, order, axes, ranges, all_axes):
         layers = sum(side[0] == axis for side in sides)
         if layers * thickness >= hi - lo:
             raise ConfigurationError(f"PML along {axis} leaves no physical interior.")
-    return {"thickness": thickness, "sides": sides, "strength": float(strength), "order": int(order)}
+    return {"thickness": thickness, "sides": sides, "strength": strength, "order": order}
 
 
 def stretches(specs, *, axes, ranges, resolution):
@@ -112,8 +112,10 @@ def suggest_strength(*, thickness, frequency, reflection=1e-8, order=3, index=1.
     index : float
         Refractive index of the medium next to the layer.
     """
-    thickness = _positive(thickness, "thickness")
-    k = 2 * np.pi * _positive(frequency, "frequency") * _positive(index, "index") / C0
+    thickness = positive_real(thickness, "thickness")
+    k = 2 * np.pi * positive_real(frequency, "frequency") * positive_real(index, "index") / C0
+    order = positive_integer(order, "PML order")
+    reflection = finite_real(reflection, "reflection")
     if not 0 < reflection < 1:
         raise ConfigurationError("reflection must lie strictly between 0 and 1.")
     return -(order + 1) * log(reflection) / (2 * k * thickness)

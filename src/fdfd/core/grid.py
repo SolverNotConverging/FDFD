@@ -14,12 +14,14 @@ import numpy as np
 
 from . import materials, pml, shapes
 from .errors import BackendCapabilityError, ConfigurationError, GeometryError, NoResultError
-from .materials import _positive
 from .scene import Scene
+from .validation import positive_integer, positive_real
 
 
 def bounds(value, name="range"):
     """Validate a ``(min, max)`` pair in metres."""
+    if np.isscalar(value):
+        return 0.0, positive_real(value, name)
     try:
         pair = tuple(float(v) for v in value)
     except (TypeError, ValueError) as exc:
@@ -88,6 +90,17 @@ def fractions(shape, spans, resolution, subpixels):
         for a, z, span, n in zip(starts, stops, spans, resolution, strict=True)
     ]
     steps = [(hi - lo) / n for (lo, hi), n in zip(spans, resolution, strict=True)]
+    if type(shape) in (shapes.Interval, shapes.Rectangle, shapes.Box):
+        # Cartesian products separate exactly. Evaluate the same midpoint
+        # rule along each axis only once, even on a large 3D material block.
+        result.fill(1)
+        for i, (axis, step, lo, hi) in enumerate(zip(base, steps, b[::2], b[1::2], strict=True)):
+            samples = axis[:, None] + (np.arange(subpixels) + 0.5) * step / subpixels
+            lengths = ((samples >= lo) & (samples <= hi)).sum(axis=1)
+            view = [1] * len(spans)
+            view[i] = -1
+            result *= lengths.reshape(view)
+        return result / subpixels ** len(spans), slices
     for offset in product(range(subpixels), repeat=len(spans)):
         points = np.meshgrid(
             *(axis + (i + 0.5) * step / subpixels for axis, i, step in zip(base, offset, steps, strict=True)),
@@ -139,6 +152,65 @@ class CellMaterials:
         self._pml_cell_mask = np.asarray(mask, dtype=bool)
 
 
+class _PlanarShapes:
+    """Common planar shapes in physical axis order."""
+
+    def add_circle(self, *, center, radius, material, name=None, clip=False):
+        """Add a circle centred at the given coordinates (metres); see :meth:`add_geometry`."""
+        return self.add_geometry(
+            shape=shapes.Circle(center=center, radius=radius), material=material, name=name, clip=clip
+        )
+
+    def add_polygon(self, *, points, material, name=None, clip=False):
+        """Add a polygon with vertices in metres; see :meth:`add_geometry`."""
+        return self.add_geometry(shape=shapes.Polygon(points=points), material=material, name=name, clip=clip)
+
+
+class PlaneGeometry(_PlanarShapes):
+    """Convenience shapes for cells in the x-z plane."""
+
+    def add_rectangle(self, *, x_range, z_range, material, name=None, clip=False):
+        """Add an axis-aligned rectangle (metres); see :meth:`add_geometry`."""
+        return self.add_geometry(
+            shape=shapes.Rectangle(bounds=(x_range, z_range)), material=material, name=name, clip=clip
+        )
+
+
+class CrossSectionGeometry(_PlanarShapes):
+    """Convenience shapes for x-y cross-sections."""
+
+    def add_rectangle(self, *, x_range, y_range, material, name=None, clip=False):
+        """Add an axis-aligned rectangle (metres); see :meth:`add_geometry`."""
+        return self.add_geometry(
+            shape=shapes.Rectangle(bounds=(x_range, y_range)), material=material, name=name, clip=clip
+        )
+
+
+class VolumeGeometry:
+    """Convenience shapes for x-y-z volumes."""
+
+    def add_box(self, *, x_range, y_range, z_range, material, name=None, clip=False):
+        """Add an axis-aligned box (metres); see :meth:`add_geometry`."""
+        return self.add_geometry(
+            shape=shapes.Box(bounds=(x_range, y_range, z_range)), material=material, name=name, clip=clip
+        )
+
+    def add_sphere(self, *, center, radius, material, name=None, clip=False):
+        """Add a sphere (metres); see :meth:`add_geometry`."""
+        return self.add_geometry(
+            shape=shapes.Sphere(center=center, radius=radius), material=material, name=name, clip=clip
+        )
+
+    def add_cylinder(self, *, center, radius, z_range, material, name=None, clip=False):
+        """Add a z-directed cylinder with ``(x, y)`` centre (metres); see :meth:`add_geometry`."""
+        return self.add_geometry(
+            shape=shapes.Cylinder(center=center, radius=radius, z_range=z_range),
+            material=material,
+            name=name,
+            clip=clip,
+        )
+
+
 class GridSolver(Scene):
     """Base class for the public solvers: domain, geometry, mesh and PML.
 
@@ -162,7 +234,7 @@ class GridSolver(Scene):
         )
         for axis, span in zip(self._physical_axes, self._ranges, strict=True):
             setattr(self, axis + "_range", span)
-        self._frequency = None if frequency is None else _positive(frequency, "frequency")
+        self._frequency = None if frequency is None else positive_real(frequency, "frequency")
         self._pmls = []
         self._mesh_settings = None
         self.grid = self._kernel = self._result = None
@@ -185,6 +257,10 @@ class GridSolver(Scene):
         return self._result
 
     def _invalidate(self):
+        """Discard all state derived from the geometry or boundary conditions."""
+        self._discard_mesh()
+
+    def _discard_mesh(self):
         self.grid = self._kernel = self._result = None
 
     def _validate_record(self, record):
@@ -219,27 +295,33 @@ class GridSolver(Scene):
             raise ConfigurationError("Specify resolution or max_element_size, not both.")
         if resolution is None:
             if max_element_size is None:
-                resolution = (40,) * dim
+                resolution = (8,) * dim if dim == 3 else (40,) * dim
             else:
-                size = _positive(max_element_size, "max_element_size")
+                size = positive_real(max_element_size, "max_element_size")
                 resolution = tuple(max(2, int(np.ceil((hi - lo) / size - 1e-9))) for lo, hi in self._ranges)
         raw = (resolution,) if np.isscalar(resolution) else tuple(resolution)
-        if len(raw) != dim or any(isinstance(n, (bool, np.bool_)) or int(n) != n or n < 2 for n in raw):
+        if len(raw) != dim:
             raise ConfigurationError(
                 f"resolution must give at least two integer cells for each of {self._physical_axes}."
             )
-        if isinstance(subpixels, (bool, np.bool_)) or int(subpixels) != subpixels or subpixels < 1:
-            raise ConfigurationError("subpixels must be a positive integer.")
-        return GridData(self._physical_axes, self._ranges, tuple(int(n) for n in raw), int(subpixels))
+        return GridData(
+            self._physical_axes,
+            self._ranges,
+            tuple(positive_integer(n, "resolution", 2) for n in raw),
+            positive_integer(subpixels, "subpixels"),
+        )
 
-    def mesh(self, *, resolution=None, max_element_size=None, subpixels=8):
+    def mesh(self, preset=None, *, resolution=None, max_element_size=None, subpixels=8):
         """Discretize the domain on a uniform Yee grid.
 
         Parameters
         ----------
+        preset : str, optional
+            From Extremely coarse to Extremely fine. Cannot be combined with
+            resolution or max_element_size.
         resolution : int or tuple of int, optional
             Number of cells along each physical axis (an int is accepted for
-            one-dimensional solvers). Defaults to 40 per axis.
+            one-dimensional solvers). Defaults to 40 per axis in 1D/2D or 8 in 3D.
         max_element_size : float, optional
             Largest cell size in metres; the cell count per axis is rounded
             up. Mutually exclusive with ``resolution``.
@@ -260,8 +342,42 @@ class GridSolver(Scene):
         GeometryError
             When a conductor does not cover any cell centre.
         """
+        if preset is not None:
+            if resolution is not None or max_element_size is not None:
+                raise ConfigurationError("Specify only one of preset, resolution and max_element_size.")
+            from .resolution import suggest_resolution
+
+            levels = {
+                "extremely coarse": 0.5,
+                "extra coarse": 0.625,
+                "coarser": 0.75,
+                "coarse": 0.875,
+                "normal": 1,
+                "fine": 1.25,
+                "finer": 1.5,
+                "extra fine": 2,
+                "extremely fine": 2.5,
+            }
+            level = " ".join(str(preset).lower().replace("_", " ").replace("-", " ").split())
+            scale = levels.get(level)
+            if scale is None:
+                raise ConfigurationError(f"Unknown mesh preset. Choose from {tuple(levels)}.")
+            dim = len(self._physical_axes)
+            minimum = round((8 if dim == 3 else 32) * scale)
+            resolution = (minimum,) * dim
+            if self.frequency is not None:
+                media = [self.background_material] + [
+                    r.material for r in self._objects.values() if isinstance(r.material, materials.Material)
+                ]
+                recommended = suggest_resolution(
+                    frequency=self.frequency,
+                    ranges=self._ranges,
+                    materials=media,
+                    points_per_wavelength=scale * (10 if dim == 3 else 20),
+                )
+                resolution = tuple(max(minimum, n) for n in recommended)
         grid = self._resolve_mesh(resolution, max_element_size, subpixels)
-        self._invalidate()
+        self._discard_mesh()
         self._mesh_settings = grid
         kernel = self._make_kernel(grid.resolution)
         self._populate(kernel, grid)
@@ -279,7 +395,7 @@ class GridSolver(Scene):
             else:
                 self.mesh(resolution=settings.resolution, subpixels=settings.subpixels)
 
-    def add_pml(self, *, thickness, sides="all", strength=5.0, order=3):
+    def add_pml(self, *, thickness="auto", direction="all", sigma_max=5.0, order=3):
         """Add a perfectly matched layer inside the domain boundary.
 
         Parameters
@@ -287,12 +403,12 @@ class GridSolver(Scene):
         thickness : float
             Layer thickness in metres, measured inward from each selected
             side. It is not rounded to whole cells.
-        sides : str or sequence of str
+        direction : str or sequence of str
             ``"all"`` (every non-periodic side), an axis such as ``"x"`` (both
             ends), or a single side such as ``"x+"``.
-        strength : float
+        sigma_max : float
             Peak value of ``-Im(s)`` in the stretch
-            ``s = 1 - i*strength*(depth/thickness)**order``. Dimensionless;
+            ``s = 1 - i*sigma_max*(depth/thickness)**order``. Dimensionless;
             see :func:`fdfd.suggest_pml_strength`.
         order : int
             Polynomial grading order.
@@ -300,18 +416,38 @@ class GridSolver(Scene):
         if not self._supports_pml:
             raise BackendCapabilityError(f"{type(self).__name__} does not support a PML.")
         axes = tuple(a for a in self._physical_axes if a not in self._periodic_axes)
-        self._pmls.append(
-            pml.validate(
-                thickness=thickness,
-                sides=sides,
-                strength=strength,
-                order=order,
-                axes=axes,
-                ranges=self._ranges,
-                all_axes=self._physical_axes,
+        if not axes:
+            raise ConfigurationError("A PML requires a nonperiodic axis.")
+        if thickness == "auto":
+            if self.frequency is None:
+                raise ConfigurationError("Specify a PML thickness in metres.")
+            width = min(
+                hi - lo for (lo, hi), a in zip(self._ranges, self._physical_axes, strict=True) if a in axes
             )
+            thickness = min(self.wavelength / 3, width * 0.2)
+        if sigma_max == "auto":
+            sigma_max = pml.suggest_strength(thickness=thickness, frequency=self.frequency, order=order)
+        spec = pml.validate(
+            thickness=thickness,
+            sides=direction,
+            strength=sigma_max,
+            order=order,
+            axes=axes,
+            ranges=self._ranges,
+            all_axes=self._physical_axes,
         )
+        for axis, (lo, hi) in zip(self._physical_axes, self._ranges, strict=True):
+            faces = [
+                (face, layer["thickness"])
+                for layer in (*self._pmls, spec)
+                for face in layer["sides"]
+                if face[0] == axis
+            ]
+            if len(dict(faces)) != len(faces) or sum(width for _, width in faces) >= hi - lo:
+                raise ConfigurationError(f"PML faces cannot overlap or cover the entire {axis} span.")
+        self._pmls.append(spec)
         self._invalidate()
+        return spec.copy()
 
     def _apply_pml(self, kernel, grid):
         stretch, mask = pml.stretches(
@@ -371,12 +507,29 @@ class GridSolver(Scene):
                 mask |= record.shape.contains(*centres)
         return mask
 
+    @property
+    def mesh_data(self):
+        """Current Yee grid, or None after a geometry change."""
+        return self.grid
+
+    def _result_context(self):
+        ids = np.zeros(self.grid.resolution, dtype=np.int32)
+        points = np.meshgrid(*self.grid.coordinates, indexing="ij", sparse=True)
+        records = list(enumerate(self._objects.values(), 1))
+        # Whole-cell conductors override smoothed dielectric regions.
+        for i, record in sorted(
+            records, key=lambda item: not isinstance(item[1].material, materials.Material)
+        ):
+            inside = np.broadcast_to(record.shape.contains(*points), ids.shape)
+            ids[inside] = i
+        return dict(context=self._scene_context(), material_ids=ids, pml=tuple(dict(p) for p in self._pmls))
+
     def _material_background(self):
         """Cell materials and conductor footprints, kept with results for plotting."""
         eps, mu = self._kernel.cell_tensors()
         return {
-            "epsilon": np.stack([np.array(v, copy=True) for v in eps]),
-            "mu": np.stack([np.array(v, copy=True) for v in mu]),
+            "epsilon": np.stack(eps),
+            "mu": np.stack(mu),
             "conductor": self._conductor_mask(),
         }
 
@@ -409,38 +562,22 @@ class GridSolver(Scene):
             result[name] = tuple(axes)
         return result
 
+    def _publish(self, owner, result):
+        """Publish a completed solve without rebinding the configured frequency."""
+        if owner.frequency == self.frequency:
+            self.grid, self._kernel, self._mesh_settings = owner.grid, owner._kernel, owner._mesh_settings
+            self._pmls = owner._pmls
+        self._result = result
+        return result
+
+    def save(self, path):
+        """Archive the most recent solve or sweep."""
+        if self.result is None:
+            raise NoResultError("Call solve() or sweep() before save().")
+        return self.result.save(path)
+
     def show(self, *, block=True):
         """Open the interactive viewer for the latest result."""
         if self.result is None:
             raise NoResultError("Call solve() before show(); there is no current result.")
         return self.result.show(block=block)
-
-
-def check_num_modes(num_modes):
-    if isinstance(num_modes, (bool, np.bool_)) or int(num_modes) != num_modes or num_modes < 1:
-        raise ConfigurationError("num_modes must be a positive integer.")
-    return int(num_modes)
-
-
-def check_guess(guess, name="guess"):
-    if guess is None:
-        return None
-    try:
-        value = complex(guess)
-    except (TypeError, ValueError) as exc:
-        raise ConfigurationError(f"{name} must be a finite number or None.") from exc
-    if not np.isfinite(value):
-        raise ConfigurationError(f"{name} must be a finite number or None.")
-    return value
-
-
-def check_tol(tol):
-    if isinstance(tol, (bool, np.bool_)) or not np.isfinite(tol) or tol < 0:
-        raise ConfigurationError("tol must be finite and nonnegative.")
-    return float(tol)
-
-
-def check_polarization(polarization, allowed):
-    if polarization not in allowed:
-        raise ConfigurationError(f"polarization must be one of {allowed}; received {polarization!r}.")
-    return polarization

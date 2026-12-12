@@ -18,8 +18,9 @@ class PeriodicKernel3D(PeriodicKernel):
 
     axes = ("x", "y", "z")
 
-    def __init__(self, frequency, x_length, y_length, z_length, nx, ny, nz):
+    def __init__(self, frequency, x_length, y_length, z_length, nx, ny, nz, *, boundary="pmc"):
         super().__init__(frequency, (x_length, y_length, z_length), (nx, ny, nz))
+        self.boundary = boundary
         self.Nx, self.Ny, self.Nz = self.cells
         self.dx, self.dy, self.dz = self.steps
         s = self.field_shapes
@@ -39,6 +40,13 @@ class PeriodicKernel3D(PeriodicKernel):
         self.AZ_EY = yee.periodic_average(s["Ey"], 2)
         self.AZ_HX = self.AZ_EY.conj().T
         self.AZ_HY = self.AZ_EX.conj().T
+
+    def _outer_boundary(self, masks):
+        if self.boundary == "pec":
+            for name in ("Ey", "Ez", "Hx"):
+                masks[name][[0, -1], :, :] = True
+            for name in ("Ex", "Ez", "Hy"):
+                masks[name][:, [0, -1], :] = True
 
     def system(self, materials, masks):
         """The constrained-row-ordered pencil ``(A, B)`` and the free-unknown mask."""

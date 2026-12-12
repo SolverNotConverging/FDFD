@@ -1,7 +1,7 @@
 """Examples use only the public API; FDFD_RUN_EXAMPLES=1 executes them.
 
-``FDFD_RUN_EXAMPLES=1`` runs every example except the 3D periodic ones (about
-three minutes); ``FDFD_RUN_EXAMPLES=all`` adds those, which take much longer.
+``FDFD_RUN_EXAMPLES=1`` runs every example except the 3D periodic ones.
+Use ``FDFD_RUN_EXAMPLES=all`` to include 3D periodic solvers.
 Windows are suppressed and outputs go to each example's ``outputs/`` folder.
 """
 

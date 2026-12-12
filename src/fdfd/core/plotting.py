@@ -1,37 +1,29 @@
-"""Matplotlib helpers shared by the result viewers, and :func:`plot_dispersion`."""
+"""Static field plots and sweep charts shared by every solver."""
 
 import numpy as np
 
+from ._view_model import components, cut_plane, field_samples, material_labels, regions, summary
 from .errors import ConfigurationError
 
 
-def plot_dispersion(frequencies, neff, *, connect=True, show=True):
-    """Plot ``Re(neff)`` and ``Im(neff)`` against frequency, one trace per mode.
+def plot_dispersion(frequencies, neff, *, show=True, connect=True):
+    """Plot Re(neff) and Im(neff), with a trace per mode on each panel.
 
-    Parameters
-    ----------
-    frequencies : array_like
-        Positive frequencies in hertz, shape ``(F,)``.
-    neff : array_like
-        Complex effective indices, shape ``(F, modes)`` (or ``(F,)``).
-        Column ``j`` holds the ``j``-th returned mode at each frequency.
-    connect : bool
-        Join samples with lines. Use ``False`` when the solver's mode order
-        can change between frequencies (e.g. periodic or untracked sweeps);
-        :class:`fdfd.ModeTracker1D` / ``ModeTracker2D`` give tracked branches.
-    show : bool
-        Call ``pyplot.show()``. With ``False`` a detached figure is returned
-        for saving, without opening a window.
-
-    Returns
-    -------
-    matplotlib.figure.Figure
+    Frequencies are in hertz. ``neff`` has shape (frequencies, modes), with
+    each column giving a mode's values through the supplied sweep. Set
+    ``connect=False`` for unconnected samples when mode ordering can change.
+    Return the Matplotlib figure; ``show=False`` supports saving without a window.
     """
+    return _draw(frequencies, neff, show, connect)
+
+
+def _draw(frequencies, neff, show, connect, labels=None, unresolved=(), periods=None):
     from matplotlib import pyplot as plt
-    from matplotlib.figure import Figure
+
+    from .constants import C0
 
     frequencies = np.asarray(frequencies, dtype=float)
-    values = np.asarray(neff, dtype=complex)
+    values = np.ma.asarray(neff, dtype=complex)
     if values.ndim == 1:
         values = values[:, None]
     if (
@@ -41,30 +33,58 @@ def plot_dispersion(frequencies, neff, *, connect=True, show=True):
         or np.any(frequencies <= 0)
         or values.ndim != 2
         or values.shape[0] != len(frequencies)
-        or not values.shape[1]
-        or not np.isfinite(values).all()
+        or not (values.shape[1] or unresolved)
+        or not np.isfinite(values.compressed()).all()
     ):
         raise ConfigurationError(
             "Use positive frequencies in Hz and finite neff with shape (frequencies, modes)."
         )
-    if not isinstance(show, bool) or not isinstance(connect, bool):
-        raise ConfigurationError("show and connect must be booleans.")
+    if not isinstance(show, bool):
+        raise ConfigurationError("show must be a boolean.")
+    if not isinstance(connect, bool):
+        raise ConfigurationError("connect must be a boolean.")
     order = np.argsort(frequencies, kind="stable")
+    phase_scale = None if periods is None else 2 * np.pi * frequencies[order] * periods[order] / C0
     if show:
         figure, axes = plt.subplots(2, 1, sharex=True, figsize=(8, 7))
     else:
+        from matplotlib.figure import Figure
+
         figure = Figure(figsize=(8, 7))
         axes = figure.subplots(2, 1, sharex=True)
-    ghz = frequencies[order] / 1e9
     for index in range(values.shape[1]):
-        label = f"Mode {index + 1}"
+        label = f"Mode {index}" if labels is None else f"Branch {labels[index]}"
         if connect:
-            (line,) = axes[0].plot(ghz, values[order, index].real, "o-", label=label)
-            axes[1].plot(ghz, values[order, index].imag, "o-", color=line.get_color(), label=label)
+            x, y = frequencies[order] / 1e9, values[order, index].real
+            if phase_scale is not None:
+                # Break a first-zone wrap without losing either endpoint.
+                phase = y.filled(np.nan) * phase_scale
+                wraps = np.flatnonzero(abs(np.diff(phase)) > np.pi) + 1
+                if wraps.size:
+                    x = np.insert(x, wraps, np.nan)
+                    y = np.insert(y.filled(np.nan), wraps, np.nan)
+            (line,) = axes[0].plot(x, y, "o-", label=label)
+            axes[1].plot(
+                frequencies[order] / 1e9, values[order, index].imag, "o-", color=line.get_color(), label=label
+            )
         else:
-            points = axes[0].scatter(ghz, values[order, index].real, s=24, label=label)
+            points = axes[0].scatter(frequencies[order] / 1e9, values[order, index].real, s=24, label=label)
             axes[1].scatter(
-                ghz, values[order, index].imag, s=24, color=points.get_facecolor()[0], label=label
+                frequencies[order] / 1e9,
+                values[order, index].imag,
+                s=24,
+                color=points.get_facecolor()[0],
+                label=label,
+            )
+    if unresolved:
+        indices, samples = zip(*unresolved, strict=True)
+        for axis, component in zip(axes, (np.real, np.imag), strict=True):
+            axis.scatter(
+                frequencies[list(indices)] / 1e9,
+                component(samples),
+                marker="x",
+                color="0.35",
+                label="Unresolved",
             )
     axes[0].set(ylabel="Re(neff)", title="Mode dispersion")
     axes[1].set(xlabel="Frequency (GHz)", ylabel="Im(neff)")
@@ -77,126 +97,203 @@ def plot_dispersion(frequencies, neff, *, connect=True, show=True):
     return figure
 
 
-def _draw_material_background(result, ax, plane, position):
-    background = result.metadata.get("material_background")
-    if background is None:
-        return
-    xlim, ylim = ax.get_xlim(), ax.get_ylim()
-    # The same geometry backdrop for E and H, including nonmagnetic dielectrics.
-    values = np.sqrt(
-        np.mean(np.abs(background["epsilon"]), axis=0) * np.mean(np.abs(background["mu"]), axis=0)
+def _columns(sweep, rows):
+    """Align traces by resolved branch ID. A missing ID breaks the line."""
+    tracked = any(case.tracking for case in sweep)
+    if tracked:
+        ids = sorted({m["mode_id"] for case in sweep for m in case.tracking if m["mode_id"] is not None})
+        columns = {key: i for i, key in enumerate(ids)}
+    else:
+        ids = None
+    n = len(ids) if tracked else max(map(len, rows))
+    values = np.ma.masked_all((len(sweep), n), dtype=complex)
+    unresolved = []
+    for i, (case, row) in enumerate(zip(sweep, rows, strict=True)):
+        row = row[: len(case)]  # Remove NaN padding in sweeps with varying mode counts.
+        if not tracked:
+            values[i, : len(row)] = row
+            continue
+        for mode, y in zip(case, row, strict=True):
+            if mode.mode_id is None:
+                unresolved.append((i, y))
+            else:
+                values[i, columns[mode.mode_id]] = y
+    return values, ids, unresolved
+
+
+def _figure(show):
+    if show:
+        from matplotlib import pyplot as plt
+
+        return plt.figure(figsize=(8, 6), layout="constrained")
+    from matplotlib.figure import Figure
+
+    return Figure(figsize=(8, 6), layout="constrained")
+
+
+def _bands(sweep, connect, show):
+    values, labels, unresolved = _columns(sweep, sweep.frequencies)
+    figure = _figure(show)
+    axis = figure.subplots()
+    join = (sweep.lossless_bands or labels is not None) if connect is None else connect
+    for j, trace in enumerate(values.real.T):
+        label = None if labels is None else f"Branch {labels[j]}"
+        axis.plot(trace, marker=".", linestyle="-" if join else "none", label=label)
+    if unresolved:
+        indices, samples = zip(*unresolved, strict=True)
+        axis.scatter(indices, np.real(samples), marker="x", color=".35", label="Unresolved")
+    if sweep.lossless_bands:
+        for gap in sweep.sampled_gaps():
+            axis.axhspan(
+                gap.lower_frequency,
+                gap.upper_frequency,
+                color="seagreen",
+                alpha=0.14,
+                label=f"Sampled gap {gap.lower_band}–{gap.lower_band + 1} ({gap.relative_width:.1%})",
+            )
+    ticks = np.unique(np.linspace(0, len(sweep) - 1, min(5, len(sweep)), dtype=int))
+    axes = ", ".join(f"k{a}" for a in sweep[0].periodic_axes)
+    if axes:
+        points = sweep.kpoints
+        axis.set_xticks(ticks, ["(" + ", ".join(f"{k:.3g}" for k in points[i]) + ")" for i in ticks])
+    axis.set(
+        xlabel=f"Reduced wavevector ({axes}) in sweep order" if axes else "Sample index",
+        ylabel="Real eigenfrequency (Hz)",
+        title="Photonic bands" if sweep.lossless_bands else "Sampled resonances",
     )
-    conductor = np.asarray(background["conductor"])
-    coordinates = result.grid.coordinates
-    axes = result.grid.axes
-    if values.ndim == 3:
-        plane = "xy" if plane is None else plane
-        cut = next(i for i, axis in enumerate(axes) if axis not in plane)
-        position = np.mean(coordinates[cut]) if position is None else position
-        index = int(np.argmin(abs(coordinates[cut] - position)))
-        values = np.take(values, index, axis=cut)
-        conductor = np.take(conductor, index, axis=cut)
-        coordinates = tuple(c for i, c in enumerate(coordinates) if i != cut)
-        axes = tuple(axis for i, axis in enumerate(axes) if i != cut)
-    if values.ndim == 1:
-        lo, hi = result.grid.bounds[0]
-        ax.imshow(
-            values[None, :],
-            extent=(lo, hi, 0.0, 1.0),
-            transform=ax.get_xaxis_transform(),
-            aspect="auto",
-            cmap="Greys",
-            alpha=0.22,
-            zorder=-1,
+    if axis.get_legend_handles_labels()[0]:
+        axis.legend(fontsize="small")
+    axis.grid(alpha=0.25)
+    return figure
+
+
+def _scattering(cases, show):
+    figure = _figure(show)
+    if all("RCS" in components(c) for c in cases):
+        axis = figure.subplots(subplot_kw={"projection": "polar"})
+        angles = np.linspace(0, 2 * np.pi, 361)
+        for case in cases:
+            axis.plot(angles, case.rcs(angles), label=f"{case.frequency / 1e9:.5g} GHz")
+        axis.set_title("Bistatic scattering width (m)")
+        axis.legend(loc="upper left", bbox_to_anchor=(1, 1))
+    else:
+        axis = figure.subplots()
+        axis.plot([case.frequency / 1e9 for case in cases], [case.info.residuals[0] for case in cases], "o-")
+        axis.set(xlabel="Frequency (GHz)", ylabel="Relative residual")
+    return figure
+
+
+def plot_sweep(sweep, *, show=False, connect=None):
+    """Plot dispersion, a band diagram or scattering widths for a sweep."""
+    if not isinstance(show, bool) or (connect is not None and not isinstance(connect, bool)):
+        raise ConfigurationError("show and connect must be booleans.")
+    if sweep.family == "scattering":
+        figure = _scattering(sweep, show)
+    elif sweep.family == "eigenfrequency":
+        figure = _bands(sweep, connect, show)
+    else:
+        values, labels, unresolved = _columns(sweep, sweep.neff)
+        periods = None
+        if sweep.family == "periodic":
+            periods = np.array(
+                [
+                    np.ptp(c.grid.bounds[-1]) if c.solve_info.get("brillouin_zone") == "first" else np.nan
+                    for c in sweep
+                ]
+            )
+        return _draw(
+            sweep.frequencies,
+            values,
+            show,
+            labels is not None if connect is None else connect,
+            labels,
+            unresolved,
+            periods,
         )
-        step = (hi - lo) / len(values)
-        for index in np.flatnonzero(np.diff(values)):
-            ax.axvline(lo + (index + 1) * step, color=".4", lw=0.7, alpha=0.6)
-        for index in np.flatnonzero(conductor):
-            ax.axvspan(lo + index * step, lo + (index + 1) * step, color=".35", alpha=0.3, zorder=-1)
+    if show:
+        from matplotlib import pyplot as plt
+
+        plt.show()
+    return figure
+
+
+def _overlay(case, ax, axes, position, mesh, material):
+    from matplotlib import colormaps
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Patch
+
+    edges, ids = regions(case, axes, position)
+    if axes == ("x", "z"):
+        edges = edges[::-1]
+        if ids is not None:
+            ids = ids.T
+    if mesh:
+        ax.vlines(edges[0], 0, 1, transform=ax.get_xaxis_transform(), lw=0.4, alpha=0.3, color="black")
+        if len(edges) > 1:
+            ax.hlines(edges[1], 0, 1, transform=ax.get_yaxis_transform(), lw=0.4, alpha=0.3, color="black")
+    if material and ids is not None:
+        labels = material_labels(case)
+        colors = ["#aaaaaa", *(colormaps["tab10"](i % 10) for i in range(len(labels) - 1))]
+        options = dict(cmap=ListedColormap(colors), vmin=-0.5, vmax=len(labels) - 0.5, alpha=0.22)
+        if len(edges) == 1:
+            # The transform is in axes fractions. Keep the field's physical y scale.
+            limits = ax.get_ylim()
+            ax.pcolormesh(edges[0], [0, 1], ids[None, :], transform=ax.get_xaxis_transform(), **options)
+            ax.set_ylim(limits)
+        else:
+            ax.pcolormesh(*edges, ids.T, **options)
+        ax.legend(
+            handles=[Patch(color=colors[i], label=labels[i], alpha=0.65) for i in np.unique(ids)],
+            fontsize="small",
+            loc="upper left",
+        )
+    ax.set_xlim(edges[0][[0, -1]])
+    if len(edges) > 1:
+        ax.set_ylim(edges[1][[0, -1]])
+
+
+def plot_result(
+    result, *, mode=0, component=None, quantity="real", plane=None, position=None, mesh=False, material=False
+):
+    """Return a detached figure. A 3D field defaults to the central xy slice."""
+    if component == "RCS" and "RCS" in components(result):
+        return _scattering((result,), False)
+    mode = 0 if mode is None else mode
+    samples = field_samples(result, mode, component, quantity)
+    title = summary(result, mode)
+    if len(samples.axes) == 3 or position is not None or plane is not None:
+        samples, position = cut_plane(result, samples, "xy" if plane is None else plane, position)
+        cut = next(a for a in result.grid.axes if a not in samples.axes)
+        title += f"   ·   {cut} = {position:.5g} m"
+    axes, coords, values = samples.axes, samples.coordinates, samples.values()
+    figure = _figure(False)
+    ax = figure.subplots()
+    ax.set_title(title, fontsize=10)
+    if len(axes) == 1:
+        ax.plot(coords[0], values)
+        ax.set(xlabel=axes[0] + " (m)", ylabel=samples.label)
     else:
         if axes == ("x", "z"):
-            coordinates, values, conductor = coordinates[::-1], values.T, conductor.T
-        ax.pcolormesh(*coordinates, values.T, shading="auto", cmap="Greys", alpha=0.25, zorder=-1)
-        if values.min() < values.max():
-            levels = np.linspace(values.min(), values.max(), 5)[1:-1]
-            ax.contour(*coordinates, values.T, levels=levels, colors=".25", linewidths=0.7, alpha=0.65)
-        if conductor.any():
-            ax.contourf(
-                *coordinates, conductor.T, levels=(0.5, 1.5), colors=[".45"], alpha=0.55, hatches=["////"]
-            )
-    ax.set_xlim(xlim)
-    ax.set_ylim(ylim)
-
-
-def draw_field_panel(result, ax, component, quantity, mode=1, plane=None, position=None):
-    """Draw one component over the material backdrop and return its colorbar (or None)."""
-    result._draw(ax, mode=mode, component=component, quantity=quantity, plane=plane, position=position)
-    ax.set_title(f"{component} ({quantity})")
-    field = ax.collections[0] if ax.collections else None
-    if result.metadata.get("material_background") is not None:
-        if field is not None:
-            field.set_alpha(0.85)
-        _draw_material_background(result, ax, plane, position)
-    if field is not None:
-        colorbar = ax.figure.colorbar(field, ax=ax, fraction=0.046, pad=0.04)
-        if quantity == "phase":
-            colorbar.set_label("rad")
-        return colorbar
-    return None
-
-
-def effective_index_label(result, mode):
-    value = complex(result.neff[mode - 1])
-    return f"Mode {mode}: neff = {value.real:.6g}{value.imag:+.6g}j"
-
-
-class ModeDropdown:
-    """A click-to-open mode selector built from Matplotlib widgets only."""
-
-    def __init__(self, figure, bounds, count, on_select):
-        from matplotlib.widgets import Button, RadioButtons
-
-        self.figure = figure
-        self.count = count
-        self.mode = 1
-        self.on_select = on_select
-        self.button = Button(figure.add_axes(bounds), "Mode 1 ▾")
-        self.button.on_clicked(self._toggle)
-        left, bottom, width, height = bounds
-        menu_height = min(0.65, max(0.08, 0.035 * count))
-        # Open upwards so the menu stays inside the figure.
-        self.menu_axis = figure.add_axes(
-            (left, bottom + height, width, menu_height), zorder=100, facecolor="white"
-        )
-        # Blitting can redraw radio markers after the dropdown axes are hidden.
-        self.options = RadioButtons(self.menu_axis, [f"Mode {i}" for i in range(1, count + 1)], useblit=False)
-        self.options.on_clicked(self._select)
-        self.menu_axis.set_visible(False)
-        self.outside_click = figure.canvas.mpl_connect("button_press_event", self._close_outside)
-
-    def _toggle(self, event):
-        self.menu_axis.set_visible(not self.menu_axis.get_visible())
-        self.figure.canvas.draw_idle()
-
-    def _close_outside(self, event):
-        if event.inaxes not in (self.button.ax, self.menu_axis) and self.menu_axis.get_visible():
-            self.menu_axis.set_visible(False)
-            self.figure.canvas.draw_idle()
-
-    def _select(self, label):
-        self.mode = int(label.split()[-1])
-        self.button.label.set_text(f"Mode {self.mode} ▾")
-        self.menu_axis.set_visible(False)
-        self.on_select(self.mode)
-        self.figure.canvas.draw_idle()
-
-
-def show_figure(figure, block):
-    """Show a viewer figure with ``pyplot.show(block=...)`` and return it."""
-    from matplotlib import pyplot as plt
-
-    if not isinstance(block, bool):
-        raise ConfigurationError("block must be a boolean.")
-    plt.show(block=block)
+            axes, coords, values = axes[::-1], coords[::-1], values.T
+        low, high = samples.limits
+        field = ax.pcolormesh(*coords, values.T, shading="auto", cmap=samples.palette, vmin=low, vmax=high)
+        figure.colorbar(field, ax=ax, label=samples.label, shrink=0.82)
+        ax.set(xlabel=axes[0] + " (m)", ylabel=axes[1] + " (m)", aspect="equal")
+        if samples.vector:
+            vectors = samples.vectors()
+            a, b = ("xyz".index(axis) for axis in axes)
+            step = max(1, int(np.ceil((values.size / 600) ** 0.5)))
+            u, v = vectors[..., a], vectors[..., b]
+            if axes == samples.axes:
+                u, v = u.T, v.T
+            if np.any(u) or np.any(v):
+                ax.quiver(
+                    coords[0][::step],
+                    coords[1][::step],
+                    u[::step, ::step],
+                    v[::step, ::step],
+                    color="white",
+                    pivot="mid",
+                )
+    _overlay(result, ax, samples.axes, position, mesh, material)
     return figure

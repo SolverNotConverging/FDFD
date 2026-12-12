@@ -13,6 +13,7 @@ import numpy as np
 
 from .constants import MU_0
 from .errors import BackendCapabilityError, ConfigurationError
+from .validation import positive_real
 
 
 def _value(value, name):
@@ -29,12 +30,6 @@ def _value(value, name):
     if a.ndim == 1:
         return tuple(complex(v) for v in a)
     return tuple(tuple(complex(v) for v in row) for row in a)
-
-
-def _positive(value, name):
-    if isinstance(value, (bool, np.bool_)) or not np.isfinite(value) or value <= 0:
-        raise ConfigurationError(f"{name} must be finite and positive.")
-    return float(value)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -117,7 +112,7 @@ class SurfaceImpedance:
 
     def at_frequency(self, *, frequency):
         """Surface impedance in ohms at ``frequency`` (Hz); constant here."""
-        _positive(frequency, "frequency")
+        positive_real(frequency, "frequency")
         return self.impedance
 
 
@@ -142,12 +137,12 @@ class GoodConductor:
     mu: float = 1.0
 
     def __post_init__(self):
-        object.__setattr__(self, "conductivity", _positive(self.conductivity, "conductivity"))
-        object.__setattr__(self, "mu", _positive(self.mu, "mu"))
+        object.__setattr__(self, "conductivity", positive_real(self.conductivity, "conductivity"))
+        object.__setattr__(self, "mu", positive_real(self.mu, "mu"))
 
     def at_frequency(self, *, frequency):
         """Surface impedance in ohms at ``frequency`` (Hz)."""
-        f = _positive(frequency, "frequency")
+        f = positive_real(frequency, "frequency")
         return (1 + 1j) * sqrt(pi * f * MU_0 * self.mu / self.conductivity)
 
 

@@ -44,7 +44,7 @@ def test_load_rejects_foreign_or_legacy_files(tmp_path):
     path = tmp_path / "legacy.h5"
     with h5py.File(path, "w") as handle:
         handle.attrs.update(format="cem-fdfd-results", schema="1.0", solver_family="fdfd_waveguide_modes")
-    with pytest.raises(fdfd.PersistenceError, match=r"1.x"):
+    with pytest.raises(fdfd.PersistenceError, match="earlier schemas"):
         fdfd.load(path)
     with pytest.raises(fdfd.PersistenceError):
         fdfd.load(tmp_path / "missing.h5")

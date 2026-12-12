@@ -20,18 +20,13 @@ Solvers
 .. autoclass:: fdfd.PeriodicModeSolver3D
    :inherited-members:
 
-.. autoclass:: fdfd.BandStructureSolver2D
+.. autoclass:: fdfd.EigenfrequencySolver2D
    :inherited-members:
 
-.. autofunction:: fdfd.bloch_path
+.. autoclass:: fdfd.EigenfrequencySolver3D
+   :inherited-members:
 
 .. autoclass:: fdfd.ScatteringSolver2D
-   :inherited-members:
-
-.. autoclass:: fdfd.ModeTracker1D
-   :inherited-members:
-
-.. autoclass:: fdfd.ModeTracker2D
    :inherited-members:
 
 Results
@@ -43,32 +38,44 @@ Results
 
 .. autoclass:: fdfd.FieldResult
 
+.. autoclass:: fdfd.FieldSamples
+
+.. autoclass:: fdfd.ModalResult
+
+.. autoclass:: fdfd.Mode
+
+.. autoclass:: fdfd.PropagationMode
+
+.. autoclass:: fdfd.EigenfrequencyMode
+
 .. autoclass:: fdfd.ModeResult
+
+.. autoclass:: fdfd.EigenfrequencyModes
 
 .. autoclass:: fdfd.ScatteringResult
 
-.. autoclass:: fdfd.BandResult
+.. autoclass:: fdfd.Sweep
 
-.. autoclass:: fdfd.TrackedSweep
+.. autoclass:: fdfd.ModeSweep
+   :inherited-members:
+
+.. autoclass:: fdfd.EigenfrequencySweep
+   :inherited-members:
 
 .. autofunction:: fdfd.load
 
+.. autofunction:: fdfd.show
+
 .. autoclass:: fdfd.core.grid.GridData
 
-Mode tracking
--------------
+Selection and tracking
+----------------------
 
-.. autoclass:: fdfd.PortSpec
+.. autoclass:: fdfd.ModeSelection
 
-.. autoclass:: fdfd.TrackingConfig
+.. autoclass:: fdfd.ModeTracking
 
-.. autofunction:: fdfd.tracking.track_modes
-
-.. autofunction:: fdfd.tracking.export_subspace
-
-.. autoclass:: fdfd.tracking.PortMode
-
-.. autoclass:: fdfd.tracking.VerificationSpec
+.. autoclass:: fdfd.ModeIdentity
 
 Materials
 ---------
@@ -98,8 +105,6 @@ Utilities
 .. autofunction:: fdfd.suggest_resolution
 
 .. autofunction:: fdfd.suggest_pml_strength
-
-.. autofunction:: fdfd.core.eigs.solve
 
 Errors
 ------

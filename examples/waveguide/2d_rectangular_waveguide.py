@@ -1,5 +1,6 @@
 """Modes of a copper rectangular waveguide (surface-impedance walls)."""
 
+import sys
 from pathlib import Path
 
 import fdfd
@@ -15,10 +16,11 @@ wall = shapes.Difference(
 )
 solver.add_geometry(shape=wall, material=materials.copper, name="copper wall")
 solver.mesh(resolution=(120, 100))
-result = solver.solve(device="auto", num_modes=4)
+result = solver.solve(backend="auto", num_modes=4)
 
 print("Effective indices:", result.neff)
 print("Attenuation (dB/m):", 20 / 2.302585 * result.attenuation_constant)
 OUTPUT.mkdir(parents=True, exist_ok=True)
 result.save(OUTPUT / "modes.h5")
-result.show()
+if "--show" in sys.argv:
+    result.show()

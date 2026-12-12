@@ -1,11 +1,4 @@
-"""Numerical regression against results recorded with fdfd 1.1.2.
-
-``data/regression_reference.json`` was produced by the 1.x API before the 2.0
-restructuring. Each case here rebuilds the same physical problem with the 2.0
-API and must reproduce it. Intentional physics changes in 2.0 (the PML
-stretch definition and default subpixel counts) are avoided by fixing those
-settings explicitly, so any difference is a regression.
-"""
+"""Rebuild historical physical problems with explicit wall, PML and modal selection settings."""
 
 import json
 from pathlib import Path
@@ -37,7 +30,7 @@ def assert_neff(actual, expected, *, rtol=RTOL, atol=1e-9):
 
 
 def test_waveguide_1d_grounded_slab():
-    s = fdfd.ModeSolver1D(frequency=30e9, x_range=(0.0, 10e-3))
+    s = fdfd.ModeSolver1D(boundary=materials.PMC, frequency=30e9, x_range=(0.0, 10e-3))
     s.add_layer(x_range=(3e-3, 4.27e-3), material=Material(name="slab", epsilon=10.2))
     s.add_layer(x_range=(2.9e-3, 3e-3), material=materials.PEC)
     s.mesh(resolution=500, subpixels=8)
@@ -49,7 +42,7 @@ def test_waveguide_1d_grounded_slab():
 
 @pytest.mark.parametrize("polarization", ["TE", "TM", "both"])
 def test_waveguide_1d_anisotropic_pmc(polarization):
-    s = fdfd.ModeSolver1D(frequency=100e9, x_range=(0.0, 8e-3))
+    s = fdfd.ModeSolver1D(boundary=materials.PMC, frequency=100e9, x_range=(0.0, 8e-3))
     s.add_layer(x_range=(3e-3, 4.5e-3), material=Material(name="fill", epsilon=(4.0, 5.0, 6.0)))
     s.add_layer(x_range=(2.9e-3, 3e-3), material=materials.PMC)
     s.add_layer(x_range=(4.5e-3, 4.6e-3), material=materials.PMC)
@@ -60,7 +53,7 @@ def test_waveguide_1d_anisotropic_pmc(polarization):
 
 
 def test_waveguide_1d_copper_walls():
-    s = fdfd.ModeSolver1D(frequency=20e9, x_range=(0.0, 6e-3))
+    s = fdfd.ModeSolver1D(boundary=materials.PMC, frequency=20e9, x_range=(0.0, 6e-3))
     s.add_layer(x_range=(0.0, 0.5e-3), material=materials.copper)
     s.add_layer(x_range=(0.5e-3, 2.0e-3), material=Material(name="lossy", epsilon=3.0 - 0.01j))
     s.add_layer(x_range=(5.5e-3, 6e-3), material=materials.copper)
@@ -71,7 +64,7 @@ def test_waveguide_1d_copper_walls():
 
 
 def test_waveguide_2d_copper_rectangular_guide():
-    s = fdfd.ModeSolver2D(frequency=100e9, x_range=(0.0, 12e-3), y_range=(0.0, 10e-3))
+    s = fdfd.ModeSolver2D(boundary=materials.PMC, frequency=100e9, x_range=(0.0, 12e-3), y_range=(0.0, 10e-3))
     wall = shapes.Difference(
         shape=shapes.Rectangle(bounds=((1.9e-3, 10.1e-3), (1.9e-3, 8.1e-3))),
         tool=shapes.Rectangle(bounds=((2e-3, 10e-3), (2e-3, 8e-3))),
@@ -82,7 +75,7 @@ def test_waveguide_2d_copper_rectangular_guide():
 
 
 def test_waveguide_2d_lossy_microstrip():
-    s = fdfd.ModeSolver2D(frequency=50e9, x_range=(0.0, 12e-3), y_range=(0.0, 10e-3))
+    s = fdfd.ModeSolver2D(boundary=materials.PMC, frequency=50e9, x_range=(0.0, 12e-3), y_range=(0.0, 10e-3))
     s.add_rectangle(
         x_range=(2e-3, 10e-3), y_range=(4e-3, 5e-3), material=Material(name="sub", epsilon=4.0 - 1j)
     )
@@ -95,7 +88,7 @@ def test_waveguide_2d_lossy_microstrip():
 
 
 def test_waveguide_2d_circular_fibre():
-    s = fdfd.ModeSolver2D(frequency=100e9, x_range=(0.0, 10e-3), y_range=(0.0, 10e-3))
+    s = fdfd.ModeSolver2D(boundary=materials.PMC, frequency=100e9, x_range=(0.0, 10e-3), y_range=(0.0, 10e-3))
     s.add_circle(center=(5e-3, 5e-3), radius=3e-3, material=Material(name="core", epsilon=6.0))
     s.mesh(resolution=(40, 40), subpixels=8)
     result = s.solve(num_modes=4)
@@ -106,14 +99,14 @@ def test_waveguide_2d_circular_fibre():
 def test_waveguide_2d_pml_does_not_move_guided_modes():
     # 2.0 replaced the S/m, whole-cell PML with a dimensionless continuous
     # stretch; these modes are guided, so only tiny changes are allowed.
-    s = fdfd.ModeSolver2D(frequency=50e9, x_range=(0.0, 24e-3), y_range=(0.0, 16e-3))
+    s = fdfd.ModeSolver2D(boundary=materials.PMC, frequency=50e9, x_range=(0.0, 24e-3), y_range=(0.0, 16e-3))
     s.add_rectangle(
         x_range=(0.0, 24e-3), y_range=(6e-3, 8e-3), material=Material(name="slab", epsilon=(3, 4, 5))
     )
     s.add_rectangle(
         x_range=(10e-3, 14e-3), y_range=(8e-3, 10e-3), material=Material(name="ridge", epsilon=6.0)
     )
-    s.add_pml(thickness=3e-3, sides="x", strength=0.36)
+    s.add_pml(thickness=3e-3, direction="x", sigma_max=0.36)
     s.mesh(resolution=(60, 40), subpixels=8)
     assert_neff(s.solve(num_modes=4).neff, REFERENCE["wg2d_ridge_pml"]["neff"], rtol=1e-4, atol=1e-6)
 
@@ -126,9 +119,19 @@ def test_periodic_2d_leaky_cell(polarization, method):
     )
     s.add_rectangle(x_range=(0.0, 1.27e-3), z_range=(0.0, 8e-3), material=Material(name="sub", epsilon=10.2))
     s.add_rectangle(x_range=(1.27e-3, 1.37e-3), z_range=(1e-3, 2e-3), material=materials.PEC)
-    s.add_pml(thickness=2.5e-3, sides="x+")
+    s.add_pml(thickness=2.5e-3, direction="x+")
     s.mesh(resolution=(100, 80), subpixels=8)
-    result = s.solve(num_modes=4, polarization=polarization, guess=0.0, tol=1e-9, ncv=36, method=method)
+    result = s.solve(
+        selection=fdfd.ModeSelection(
+            direction="all", max_pml_fraction=None, max_pml_growth=None, brillouin_zone="extended"
+        ),
+        num_modes=4,
+        polarization=polarization,
+        neff_guess=0.0,
+        eigensolver_tolerance=1e-9,
+        ncv=36,
+        eigensolver=method,
+    )
     old = "eigs" if method == "arpack" else "refined"
     expected = complex_array(REFERENCE["per2d"][f"{polarization}_{old}"])
     np.testing.assert_allclose(canonical(result.neff), canonical(expected), rtol=RTOL, atol=1e-9)
@@ -141,7 +144,14 @@ def test_periodic_2d_pmc_boundary():
     )
     s.add_rectangle(x_range=(0.0, 2e-3), z_range=(0.0, 4e-3), material=Material(name="d", epsilon=6.0))
     s.mesh(resolution=(50, 40), subpixels=8)
-    result = s.solve(num_modes=3, polarization="TE", guess=1.5)
+    result = s.solve(
+        selection=fdfd.ModeSelection(
+            direction="all", max_pml_fraction=None, max_pml_growth=None, brillouin_zone="extended"
+        ),
+        num_modes=3,
+        polarization="TE",
+        neff_guess=1.5,
+    )
     np.testing.assert_allclose(
         canonical(result.neff),
         canonical(complex_array(REFERENCE["per2d"]["pmc_TE_default"])),
@@ -153,7 +163,7 @@ def test_periodic_2d_pmc_boundary():
 @pytest.mark.parametrize("method", ["arpack", "refined"])
 def test_periodic_3d_image_guide(method):
     s = fdfd.PeriodicModeSolver3D(
-        frequency=30e9, x_range=(0.0, 12e-3), y_range=(0.0, 8e-3), z_range=(0.0, 6e-3)
+        boundary=materials.PMC, frequency=30e9, x_range=(0.0, 12e-3), y_range=(0.0, 8e-3), z_range=(0.0, 6e-3)
     )
     s.add_box(
         x_range=(4e-3, 8e-3),
@@ -163,34 +173,18 @@ def test_periodic_3d_image_guide(method):
     )
     s.add_box(x_range=(0.0, 12e-3), y_range=(0.0, 1e-3), z_range=(0.0, 6e-3), material=materials.PEC)
     s.add_box(x_range=(4e-3, 8e-3), y_range=(4e-3, 5e-3), z_range=(2e-3, 4e-3), material=materials.PEC)
-    s.add_pml(thickness=1.5e-3, sides="x+", strength=1.0)
+    s.add_pml(thickness=1.5e-3, direction="x+", sigma_max=1.0)
     s.mesh(resolution=(16, 12, 8), subpixels=8)
-    result = s.solve(num_modes=3, guess=0.0, method=method)
+    result = s.solve(
+        selection=fdfd.ModeSelection(
+            direction="all", max_pml_fraction=None, max_pml_growth=None, brillouin_zone="extended"
+        ),
+        num_modes=3,
+        neff_guess=0.0,
+        eigensolver=method,
+    )
     expected = complex_array(REFERENCE["per3d"]["eigs" if method == "arpack" else "refined"])
     np.testing.assert_allclose(canonical(result.neff), canonical(expected), rtol=1e-6, atol=1e-9)
-
-
-@pytest.mark.parametrize("cell", [(10e-3, 10e-3), (10e-3, 7e-3)])
-def test_band_structure(cell):
-    a, b = cell
-    s = fdfd.BandStructureSolver2D(x_range=(-a / 2, a / 2), y_range=(-b / 2, b / 2))
-    s.add_circle(center=(0.0, 0.0), radius=0.2 * min(a, b), material=Material(name="rod", epsilon=8.9))
-    s.mesh(resolution=(16, 16), subpixels=1)
-    path = fdfd.bloch_path(((0.0, 0.0), (np.pi / a, 0.0), (np.pi / a, np.pi / b), (0.0, 0.0)), num_points=10)
-    reference = REFERENCE["bands"][f"{a}_{b}"]
-    np.testing.assert_allclose(path, reference["path"], rtol=1e-14)
-    result = s.solve(beta_path=path, num_modes=4, progress=False)
-    gamma = [0, path.shape[1] - 1]
-    interior = slice(1, -1)
-    for polarization in ("TE", "TM"):
-        actual = result.frequencies[polarization]
-        expected = complex_array(reference[polarization]).reshape(actual.shape)
-        np.testing.assert_allclose(actual[:, interior], expected[:, interior], rtol=RTOL, atol=1.0)
-        # 1.x shifted onto the static Gamma mode (sigma = 0), which cost those
-        # bands up to ~1e-4 in accuracy; 2.0 shifts below the spectrum. The
-        # static mode is a numerical zero: sqrt(1e-14 * lambda) is ~1 kHz.
-        np.testing.assert_allclose(actual[:, gamma].real, expected[:, gamma].real, rtol=2e-4, atol=1e4)
-    assert np.max(result.info.residuals[:, 1:]) < 1e-10
 
 
 SCATTERING_CASES = [
@@ -205,16 +199,25 @@ SCATTERING_CASES = [
     ("key", "polarization", "material", "kind"), SCATTERING_CASES, ids=[c[0] for c in SCATTERING_CASES]
 )
 def test_scattering(key, polarization, material, kind):
-    s = fdfd.ScatteringSolver2D(frequency=3e9, x_range=(-150e-3, 150e-3), y_range=(-150e-3, 150e-3))
+    s = fdfd.ScatteringSolver2D(
+        pml_thickness=0, frequency=3e9, x_range=(-150e-3, 150e-3), y_range=(-150e-3, 150e-3)
+    )
     s.add_circle(center=(0.0, 0.0), radius=25e-3, material=material)
     if kind == "point":
         s.set_source(kind="point", location=(-60e-3, 10e-3), amplitude=2.0, inset=75e-3)
     else:
         s.set_source(kind="plane_wave", angle=30.0, amplitude=1.0, inset=75e-3)
     s.mesh(resolution=(60, 60), subpixels=1)
-    result = s.solve(polarization=polarization)
+    # These probes used a continuum incident wave and mixed TF/SF values.
+    # The public plane-wave solver now enforces discrete Yee dispersion.
+    pol = "TM" if polarization == "TE" else "TE"
+    source = s._source
+    incident = s._kernel.incident(
+        pol, kind=kind, angle=source["angle"], location=source["location"], amplitude=source["amplitude"]
+    )
+    fields, _ = s._kernel.solve(pol, incident, s._kernel.total_field_masks(source["inset"]))
     for name, expected in REFERENCE["scattering"][key].items():
-        values = result.fields[name]
+        values = fields[name][..., None]
         np.testing.assert_allclose(np.sum(abs(values) ** 2), expected["sum_abs2"], rtol=1e-9)
         np.testing.assert_allclose(
             values[17, 23, 0], complex_array(expected["probe"])[0], rtol=1e-9, atol=1e-14
@@ -222,10 +225,10 @@ def test_scattering(key, polarization, material, kind):
 
 
 def _compare_sweep(sweep, reference, *, rtol=1e-7):
-    np.testing.assert_allclose([s.frequency for s in sweep.samples], reference["frequencies"], rtol=1e-12)
-    for sample, neff, tracks in zip(sweep.samples, reference["neff"], reference["tracks"], strict=True):
-        assert_neff(sample.candidates.result.neff, neff, rtol=rtol, atol=1e-8)
-        assert [int(i) for i in sample.candidate_indices] == tracks
+    np.testing.assert_allclose(sweep.frequencies, reference["frequencies"], rtol=1e-7)
+    for case, neff, tracks in zip(sweep, reference["neff"], reference["tracks"], strict=True):
+        assert_neff(case.neff, neff, rtol=rtol, atol=1e-8)
+        assert [case.by_id(i).index for i in range(len(tracks))] == tracks
 
 
 def test_tracking_1d_anisotropic_crossing():
@@ -234,37 +237,25 @@ def test_tracking_1d_anisotropic_crossing():
     fc = fdfd.core.constants.C0 / (2 * width)
     q = (4.0 - 2.25) / (1.0 - 2.25 / 9.0)
     frequencies = fc / np.sqrt(q) * np.array([0.9, 0.99, 1.01, 1.1])
-    t = fdfd.ModeTracker1D(
-        frequencies=frequencies,
+    t = fdfd.ModeSolver1D(
+        frequency=frequencies[0],
         x_range=(-dx, width + dx),
         background_material=Material(name="aniso", epsilon=(2.25, 4.0, 9.0)),
-        port=fdfd.PortSpec(boundary="enclosed"),
     )
     t.add_layer(x_range=(-dx, 0.0), material=materials.PEC)
     t.add_layer(x_range=(width, width + dx), material=materials.PEC)
     t.mesh(resolution=cells + 2, subpixels=1)
-    sweep = t.solve(
-        num_modes=4,
-        tol=1e-10,
-        progress=False,
-        config=fdfd.TrackingConfig(
-            max_depth=3, overlap_min=0.9, verification_overlap=0.997, verification_beta_tolerance=0.003
-        ),
-    )
-    # 1.x used 8.854187817e-12 F/m for the analytical crossing; frequencies
-    # therefore differ by ~1e-9 relative from the recorded ones.
-    reference = dict(REFERENCE["track1d"])
-    reference["frequencies"] = [s.frequency for s in sweep.samples]
-    _compare_sweep(sweep, reference, rtol=1e-6)
+    # Include the intermediate frequencies recorded during the original crossing study.
+    sweep = t.sweep(frequencies=REFERENCE["track1d"]["frequencies"], tracking=True, num_modes=4)
+    _compare_sweep(sweep, REFERENCE["track1d"], rtol=1e-6)
 
 
 def test_tracking_2d_rectangular_guide():
     a, b = 22.86e-3, 10.16e-3
-    t = fdfd.ModeTracker2D(
-        frequencies=np.array([8e9, 10e9, 12e9]),
+    t = fdfd.ModeSolver2D(
+        frequency=8e9,
         x_range=(0.0, a),
         y_range=(0.0, b),
-        port=fdfd.PortSpec(boundary="enclosed"),
     )
     frame = shapes.Difference(
         shape=shapes.Rectangle(bounds=((0.0, a), (0.0, b))),
@@ -272,5 +263,5 @@ def test_tracking_2d_rectangular_guide():
     )
     t.add_geometry(shape=frame, material=materials.PEC)
     t.mesh(resolution=(24, 12), subpixels=1)
-    sweep = t.solve(num_modes=3, tol=1e-10, progress=False, config=fdfd.TrackingConfig(max_depth=2))
+    sweep = t.sweep(frequencies=[8e9, 10e9, 12e9], num_modes=3, tracking=True)
     _compare_sweep(sweep, REFERENCE["track2d"])

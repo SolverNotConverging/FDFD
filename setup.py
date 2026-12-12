@@ -18,4 +18,5 @@ if os.environ.get("FDFD_BUILD_CYTHON") == "1":
         language_level=3,
     )
 
-setup(ext_modules=extensions)
+# Keep wheel staging separate from legacy in-place builds and benchmarks.
+setup(ext_modules=extensions, options={"build": {"build_base": "build/setuptools"}})

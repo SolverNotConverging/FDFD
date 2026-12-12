@@ -5,7 +5,7 @@ import pytest
 
 import fdfd
 from fdfd import Material, materials, shapes
-from fdfd.core.constants import C0
+from fdfd.core.constants import C0, ETA_0
 
 LOSSY = Material(name="lossy", epsilon=2.25 - 0.09j)
 
@@ -25,7 +25,7 @@ def test_1d_passive_bulk_loss_has_negative_imaginary_neff():
     k0 = 2 * np.pi * frequency / C0
     expected = {"TM": np.sqrt(LOSSY.epsilon), "TE": np.sqrt(LOSSY.epsilon - (np.pi / (k0 * aperture)) ** 2)}
     for pol, value in expected.items():
-        result = solver.solve(num_modes=1, polarization=pol, guess=np.sqrt(LOSSY.epsilon))
+        result = solver.solve(num_modes=1, polarization=pol, neff_guess=np.sqrt(LOSSY.epsilon))
         assert result.neff[0] == pytest.approx(value, abs=2e-5)
         assert result.neff[0].imag < 0
         assert result.attenuation_constant[0] == pytest.approx(-result.neff[0].imag * result.k0)
@@ -44,13 +44,13 @@ def test_2d_passive_bulk_loss_has_negative_imaginary_neff():
     solver.add_geometry(shape=frame, material=materials.PEC)
     solver.mesh(resolution=(26, 14), subpixels=1)
     expected = np.sqrt(LOSSY.epsilon - (C0 / (2 * width * frequency)) ** 2)
-    result = solver.solve(num_modes=1, guess=expected)
+    result = solver.solve(num_modes=1, neff_guess=expected)
     assert result.neff[0] == pytest.approx(expected, abs=5e-4)
     assert result.neff[0].imag < 0 and result.attenuation_constant[0] > 0
     mu_xx = solver._kernel._effective_materials_and_masks()[0]["mu_xx"]
     np.testing.assert_allclose(
         result.fields["Hx"][..., 0],
-        1j * result.neff[0] / mu_xx * result.fields["Ey"][..., 0],
+        -result.neff[0] / ETA_0 / mu_xx * result.fields["Ey"][..., 0],
         rtol=5e-4,
         atol=1e-10,
     )
@@ -59,17 +59,17 @@ def test_2d_passive_bulk_loss_has_negative_imaginary_neff():
 def test_1d_reconstructed_fields_follow_exp_plus_iwt_maxwell_phase():
     solver = parallel_plate(40)
     materials_ = solver._kernel._effective_materials_and_masks()[0]
-    te = solver.solve(num_modes=1, polarization="TE", guess=1.5)
-    tm = solver.solve(num_modes=1, polarization="TM", guess=1.5)
+    te = solver.solve(num_modes=1, polarization="TE", neff_guess=1.5)
+    tm = solver.solve(num_modes=1, polarization="TM", neff_guess=1.5)
     np.testing.assert_allclose(
         te.fields["Hx"][:, 0],
-        1j * te.neff[0] / materials_["mu_xx"] * te.fields["Ey"][:, 0],
+        -te.neff[0] / ETA_0 / materials_["mu_xx"] * te.fields["Ey"][:, 0],
         rtol=1e-12,
         atol=1e-12,
     )
     np.testing.assert_allclose(
         tm.fields["Ex"][:, 0],
-        1j * tm.neff[0] / materials_["eps_xx"] * tm.fields["Hy"][:, 0],
+        ETA_0 * tm.neff[0] / materials_["eps_xx"] * tm.fields["Hy"][:, 0],
         rtol=1e-12,
         atol=1e-12,
     )
@@ -78,7 +78,7 @@ def test_1d_reconstructed_fields_follow_exp_plus_iwt_maxwell_phase():
 
 def test_1d_pml_is_a_negative_imaginary_coordinate_stretch():
     solver = fdfd.ModeSolver1D(frequency=10e9, x_range=(0.0, 6e-3))
-    solver.add_pml(thickness=1e-3, sides="x-", strength=0.5, order=1)
+    solver.add_pml(thickness=1e-3, direction="x-", sigma_max=0.5, order=1)
     solver.mesh(resolution=6)
     eps, mu = solver._kernel.cell_tensors()
     stretch = 1 - 0.5j * 0.5  # depth at the first cell centre is half the layer
@@ -92,7 +92,7 @@ def test_1d_pml_is_a_negative_imaginary_coordinate_stretch():
 
 def test_2d_pml_uses_every_tensor_ratio():
     solver = fdfd.ModeSolver2D(frequency=10e9, x_range=(0.0, 4e-3), y_range=(0.0, 4e-3))
-    solver.add_pml(thickness=1e-3, strength=0.5, order=1)
+    solver.add_pml(thickness=1e-3, sigma_max=0.5, order=1)
     solver.mesh(resolution=(4, 4))
     eps, mu = solver._kernel.cell_tensors()
     s = 1 - 0.25j
@@ -108,12 +108,12 @@ def test_2d_pml_uses_every_tensor_ratio():
 def test_active_or_nonfinite_pml_is_rejected(strength):
     solver = fdfd.ModeSolver2D(frequency=10e9, x_range=(0.0, 4e-3), y_range=(0.0, 4e-3))
     with pytest.raises(fdfd.ConfigurationError, match="strength"):
-        solver.add_pml(thickness=1e-3, strength=strength)
+        solver.add_pml(thickness=1e-3, sigma_max=strength)
 
 
 def test_pml_thickness_is_not_rounded_to_cells():
     solver = fdfd.ModeSolver1D(frequency=10e9, x_range=(0.0, 10e-3))
-    solver.add_pml(thickness=1.5e-3, sides="x+", order=1, strength=1.0)
+    solver.add_pml(thickness=1.5e-3, direction="x+", order=1, sigma_max=1.0)
     solver.mesh(resolution=10)
     eps_yy = solver._kernel.cell_eps_r_yy
     # Cell centres at 8.5 and 9.5 mm lie 0 and 1 mm into the 1.5 mm layer.
@@ -155,10 +155,10 @@ def test_automatic_guess_returns_fundamental_modes_and_explicit_guess_is_honoure
     k0 = 2 * np.pi * frequency / C0
     expected = np.sqrt(12.0 - (np.arange(1, 4) * np.pi / (k0 * width)) ** 2)
     np.testing.assert_allclose(automatic.neff.real, expected, rtol=2e-3)
-    high = solver.solve(num_modes=3, polarization="TE", guess=5.0)
+    high = solver.solve(num_modes=3, polarization="TE", neff_guess=5.0)
     np.testing.assert_allclose(high.neff, automatic.neff, atol=1e-10)
     # An explicit guess targets the modes nearest to it, e.g. higher orders.
-    targeted = solver.solve(num_modes=1, polarization="TE", guess=expected[2])
+    targeted = solver.solve(num_modes=1, polarization="TE", neff_guess=expected[2])
     assert targeted.neff[0].real == pytest.approx(automatic.neff[2].real, rel=1e-8)
 
 

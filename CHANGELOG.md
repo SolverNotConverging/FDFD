@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.0.0 — 2026-12-12
+
+- Use solver-owned sweeps, references, and mode tracking with Yee-grid mirror symmetry up to C4v.
+- Replace the dedicated bands solver with 2D and 3D cavity and Bloch eigenfrequency solvers.
+- Adopt zero-based mode access, SI magnetic fields, explicit PEC or PMC transverse walls,
+  first-zone Bloch propagation and physical direction filters.
+- Align scattering with the TE (Hz) and TM (Ez) convention. Add a discrete plane-wave source,
+  total and scattered fields, and a closed-contour scattering-width calculation.
+- Add a shared Qt and PyVista viewer, static plots, header inspection and HDF5 schema 3.0.
+  Earlier archives and solver signatures are incompatible.
+- Use size-aware backend selection, real shift-invert solves for real pencils,
+  bounded BLAS threading and shared material samples during frequency sweeps.
+
 ## 2.1.2 — 2026-10-16
 
 - Add explicit CPU, hybrid GPU Arnoldi/CPU Ritz, and resident GPU eigenvalue backends.

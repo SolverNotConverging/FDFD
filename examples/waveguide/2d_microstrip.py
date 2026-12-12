@@ -1,5 +1,6 @@
 """Quasi-TEM modes of a copper microstrip on a lossy substrate."""
 
+import sys
 from pathlib import Path
 
 import fdfd
@@ -18,9 +19,10 @@ solver.add_rectangle(
     x_range=(0.5e-3, 11.5e-3), y_range=(3.9e-3, 4e-3), material=materials.copper, name="ground"
 )
 solver.mesh(resolution=(120, 100))
-result = solver.solve(device="auto", num_modes=4)
+result = solver.solve(backend="auto", num_modes=4)
 
 print("Effective indices:", result.neff)
 OUTPUT.mkdir(parents=True, exist_ok=True)
 result.save(OUTPUT / "modes.h5")
-result.show()
+if "--show" in sys.argv:
+    result.show()

@@ -1,6 +1,6 @@
 """2D TE/TM total-field/scattered-field kernel on an (x, y) Yee grid.
 
-TE has Ez (on nodes) as the primary unknown with Hx, Hy derived; TM has Hz
+TM has Ez (on nodes) as the primary unknown with Hx, Hy derived; TE has Hz
 (at cell centres) with Ex, Ey derived. The outer boundary is PEC, normally
 hidden behind a PML. Kernel coordinates are relative to the domain centre.
 Stored fields are SI (V/m and A/m) under ``exp(+i*omega*t)``.
@@ -10,6 +10,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse import linalg as spla
 from scipy.special import hankel2
+from threadpoolctl import threadpool_limits
 
 from ..core import yee
 from ..core.constants import C0, ETA_0
@@ -17,8 +18,8 @@ from ..core.errors import SolverError
 from ..core.grid import CellMaterials
 
 AXES = ("x", "y")
-PRIMARY = {"TE": "Ez", "TM": "Hz"}
-DERIVED = {"TE": ("Hx", "Hy"), "TM": ("Ex", "Ey")}
+PRIMARY = {"TM": "Ez", "TE": "Hz"}
+DERIVED = {"TM": ("Hx", "Hy"), "TE": ("Ex", "Ey")}
 
 
 class ScatteringKernel(CellMaterials):
@@ -71,7 +72,7 @@ class ScatteringKernel(CellMaterials):
 
     def _derivatives(self, polarization):
         kdx, kdy = self.k0 * self.dx, self.k0 * self.dy
-        if polarization == "TE":
+        if polarization == "TM":
             dex = yee.difference(self.shape("Ez"), self.shape("Hy"), 0, kdx)
             dey = yee.difference(self.shape("Ez"), self.shape("Hx"), 1, kdy)
         else:
@@ -81,7 +82,7 @@ class ScatteringKernel(CellMaterials):
 
     def _inverse_transverse(self, polarization):
         tensors = self._field_materials()
-        if polarization == "TE":
+        if polarization == "TM":
             return 1 / tensors["Hx"], 1 / tensors["Hy"]
         inverse_ex, inverse_ey = 1 / tensors["Ex"], 1 / tensors["Ey"]
         # Tangential E is zero on the outer PEC walls; both end traces exist.
@@ -97,7 +98,7 @@ class ScatteringKernel(CellMaterials):
         inverse_x, inverse_y = self._inverse_transverse(polarization)
         tensors = self._field_materials()
         primary = PRIMARY[polarization]
-        if polarization == "TE":
+        if polarization == "TM":
             matrix = (
                 dhx @ yee.diag(inverse_y) @ dex + dhy @ yee.diag(inverse_x) @ dey + yee.diag(tensors["Ez"])
             )
@@ -123,7 +124,7 @@ class ScatteringKernel(CellMaterials):
             radius[radius == 0] = self.dx / 50
             # Outgoing cylindrical wave for exp(+i*omega*t).
             field = hankel2(0, self.k0 * radius)
-            if polarization == "TM":
+            if polarization == "TE":
                 field = field * (-1j / 4)
         return (amplitude * field).ravel(order="F")
 
@@ -141,6 +142,7 @@ class ScatteringKernel(CellMaterials):
             masks[name] = sp.diags((~inside).ravel(order="F").astype(float), format="csr")
         return masks
 
+    @threadpool_limits.wrap(limits=1, user_api="blas")
     def solve(self, polarization, source, masks, *, device="cpu"):
         """Solve the TF/SF system and return ``(fields, relative_residual)``."""
         key = (polarization, device)
@@ -157,7 +159,7 @@ class ScatteringKernel(CellMaterials):
         matrix, free, reduced, factor = self._systems[key]
         primary = PRIMARY[polarization]
         q = masks[primary]
-        rhs = (q @ matrix - matrix @ q) @ source
+        rhs = q @ (matrix @ source) - matrix @ (q @ source)
         values = np.zeros(source.shape, dtype=complex)
         values[free] = factor(rhs[free])
         residual = reduced @ values[free] - rhs[free]
@@ -174,9 +176,9 @@ class ScatteringKernel(CellMaterials):
 
         def derivative(operator, name):
             # The incident field enters only where the TF/SF masks differ.
-            return operator @ values + (operator @ q - masks[name] @ operator) @ source
+            return operator @ (values + q @ source) - masks[name] @ (operator @ source)
 
-        if polarization == "TE":
+        if polarization == "TM":
             flat = {
                 "Ez": values,
                 "Hx": 1j * derivative(dey, "Hx") * inverse_x.ravel(order="F") / ETA_0,

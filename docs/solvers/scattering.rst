@@ -1,96 +1,86 @@
-Scattering
-==========
+Plane-wave and line-source scattering
+=====================================
 
-:class:`~fdfd.ScatteringSolver2D` solves 2D scattering by objects invariant
-along z, for a plane wave or a line source, using a total-field /
-scattered-field (TF/SF) split. The result is a :class:`~fdfd.ScatteringResult`
-with three field components.
-
-Example
--------
+:class:`~fdfd.ScatteringSolver2D` models a target invariant in z in a vacuum
+background. TE has longitudinal Hz and transverse Ex, Ey. TM has longitudinal
+Ez and transverse Hx, Hy. The default plane wave travels along +x with unit
+amplitude of the longitudinal field at the coordinate origin.
 
 .. code-block:: python
 
    import fdfd
-   from fdfd import materials
 
-   solver = fdfd.ScatteringSolver2D(frequency=3e9, x_range=(-0.15, 0.15), y_range=(-0.15, 0.15))
-   solver.add_circle(center=(0, 0), radius=25e-3, material=materials.PEC)
-   solver.add_pml(thickness=50e-3)
-   solver.set_source(kind="plane_wave", angle=30.0, inset=75e-3)
-   solver.mesh(resolution=(240, 240))
-   te = solver.solve(polarization="TE")
-   tm = solver.solve(polarization="TM")
+   solver = fdfd.ScatteringSolver2D(
+       frequency=3e9, x_range=(-0.15, 0.15), y_range=(-0.15, 0.15),
+       polarization="TE", direction=(1, 0),
+   )
+   solver.add_circle(
+       center=(0, 0), radius=0.02, name="rod",
+       material=fdfd.Material(name="dielectric", epsilon=2.25),
+   )
+   solver.add_pml(thickness="auto")
+   solver.add_nf2ff(distance="auto")
+   solver.mesh("Fine")
+   case = solver.solve(backend="auto")
+   print(case.radar_cross_section([[-1, 0], [1, 0]]))
+   case.plot(component="RCS").savefig("width.png")
+   case.save("cylinder.h5")
 
-``set_source`` defines both the incident field and the total-field rectangle,
-inset from the domain boundary by ``inset`` metres. Scatterers must lie inside
-it and the PML outside it. A line source uses ``kind="point"`` and
-``location=(x, y)``. Changing only the source keeps the factorization, so
-solving many incidence angles is cheap.
+Use a PEC object for a perfect conductor. A dielectric can have scalar or
+diagonal complex tensors. Place all targets strictly within the vacuum box
+and leave room for the source and the absorbing layer. Geometry lengths
+are in metres. The x and y extents include the absorber.
 
-Polarizations and fields
-------------------------
+Fields and sources
+------------------
 
-.. list-table::
-   :header-rows: 1
+The kernel solves the scalar Yee equation with a total-field/scattered-field
+interface. For plane waves, it chooses a wavenumber on the discrete
+dispersion curve in the requested direction. This avoids a spurious
+scattered field even for oblique incidence on an empty lattice.
 
-   * - Polarization
-     - Field
-     - x / y location
-     - Shape
-   * - TE
-     - Ez (primary)
-     - node / node
-     - (Nx+1, Ny+1)
-   * - TE
-     - Hx
-     - node / cell
-     - (Nx+1, Ny)
-   * - TE
-     - Hy
-     - cell / node
-     - (Nx, Ny+1)
-   * - TM
-     - Hz (primary)
-     - cell / cell
-     - (Nx, Ny)
-   * - TM
-     - Ex
-     - cell / node
-     - (Nx, Ny+1)
-   * - TM
-     - Ey
-     - node / cell
-     - (Nx+1, Ny)
+``case.fields`` and ``case.total_fields`` give total fields throughout the
+grid. ``case.scattered_fields`` and ``case.incident_fields`` give the
+individual contributions. Use ``case.field_coordinates["Hz"]`` for the
+two axes of ``case.fields["Hz"][..., 0]`` in TE. The PML and outer-wall
+samples are computational values. Interpret fields in the physical region.
 
-Fields are SI; inside the total-field rectangle they are the total field and
-outside it the scattered field. The last array axis has length 1.
+Change a source on the same mesh to reuse the factorization. A plane wave
+takes an angle in degrees from +x. A line source takes a position in metres
+and uses the outgoing Hankel function of the second kind. The optional
+``inset`` places the total-field boundary that many metres inside every
+outer face.
 
-Formulation
------------
+.. code-block:: python
 
-With normalized differences, the TE operator is
+   solver.set_source(angle=45, amplitude=2)
+   oblique = solver.solve()
+   solver.set_source(kind="point", location=(-0.06, 0.01), inset=0.05)
+   line = solver.solve()
+   line.plot(component="Scattered H", quantity="magnitude").savefig("line.png")
 
-.. math::
+Scattering width
+----------------
 
-   A = D_{hx}\,\mu_{yy}^{-1}D_{ex} + D_{hy}\,\mu_{xx}^{-1}D_{ey} + \varepsilon_{zz},
+For plane waves, ``radar_cross_section(directions)`` returns the 2D bistatic
+scattering width in metres. It accepts nonzero x-y direction vectors.
+``case.rcs(angles)`` takes observation angles in radians. Both use an
+outward normal difference and midpoint quadrature on a closed rectangular
+vacuum contour. The width is the far-field limit of
+``2 pi r |u_scattered / u_incident|²`` for the longitudinal field.
+The near-to-far transformation requires vacuum clearance around the target.
 
-acting on :math:`E_z` (the TM operator is the dual on :math:`H_z`). With
-:math:`Q` the diagonal mask of the scattered-field region, the TF/SF source is
+By default the absorber occupies one third of a vacuum wavelength, capped
+at one fifth of the shortest domain span. The automatic contour and
+total-field interface lie halfway between that layer and the nearest
+target extent. A numeric ``add_nf2ff(distance=...)`` sets the inset from
+the absorber's inner face for a uniform PML. Allow several cells on both
+sides and compare different contour positions when checking accuracy.
 
-.. math::
-
-   A\,u = (QA - AQ)\,u_{\rm inc},
-
-which injects the incident wave exactly on the rectangle boundary; the
-incident field is a discrete plane wave or the outgoing cylindrical wave
-:math:`H_0^{(2)}(k_0 r)`. Transverse fields are reconstructed with the same
-masks evaluated on their own lattices, so they carry no spurious jump at the
-TF/SF boundary. The outer boundary is PEC (normally behind the PML) and PEC
-objects constrain their Yee samples. ``info.residuals`` is the relative
-residual of the linear system; solves above :math:`10^{-8}` raise
-:class:`~fdfd.SolverError`.
-
-The tests compare dielectric and PEC cylinders against the exact
-cylindrical-wave series; with the default PML and ``subpixels`` the field error
-is about 0.4-2.6% at 240 x 240 cells and converges with refinement.
+Use ``solver.sweep(frequencies=[2.8e9, 3e9, 3.2e9])`` for a frequency scan.
+With plane-wave incidence, ``max_refinements`` enables uniform refinement
+until the relative change of the width at 72 azimuths meets
+``adaptive_tolerance`` or the budget runs out. Inspect
+``case.solve_info["rcs_relative_change"]``. For curved conductors the
+staircase approximation can dominate this error. Repeat the calculation
+with a finer grid and a larger vacuum region.

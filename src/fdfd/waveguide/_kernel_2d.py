@@ -6,7 +6,7 @@ follows from the Q-block, and Ez, Hz from the longitudinal Maxwell equations.
 """
 
 import numpy as np
-from scipy.sparse import bmat, diags
+from scipy.sparse import bmat
 
 from ..core import eigs, yee
 from ..core.constants import EPSILON_0
@@ -150,14 +150,16 @@ class WaveguideKernel2D(WaveguideKernel):
         tol=0.0,
         device="cpu",
         method="arpack",
-        wide_search=False,
+        ncv=None,
+        max_restarts=12,
+        random_seed=0,
         cutoff_tolerance=1e-8,
     ):
         """Return a one-element list with the vector :class:`ModeSolution`.
 
         Fields of modes with ``|neff| <= cutoff_tolerance`` cannot be
         reconstructed (the transverse H divides by ``neff``) and are NaN.
-        ``wide_search`` enlarges the Krylov space to keep repeated eigenvalues.
+        Set ncv to enlarge the Krylov space for repeated eigenvalues.
         """
         materials, masks = self._effective_materials_and_masks()
         pec_xx, pec_yy, pec_zz, pmc_xx, pmc_yy, pmc_zz = masks
@@ -186,8 +188,17 @@ class WaveguideKernel2D(WaveguideKernel):
         free_h = np.concatenate((~pmc_xx.ravel(order="F"), ~pmc_yy.ravel(order="F")))
         P_reduced, Q_reduced = P[:, free_h], Q[free_h, :]
         omega = (P_reduced @ Q_reduced)[free_e][:, free_e]
-        ncv = min(omega.shape[0], max(6 * num_modes + 1, 64)) if wide_search else None
-        pairs = eigs.solve(omega, k=num_modes, sigma=sigma, tol=tol, ncv=ncv, device=device, method=method)
+        pairs = eigs.solve(
+            omega,
+            k=num_modes,
+            sigma=sigma,
+            tol=tol,
+            ncv=ncv,
+            device=device,
+            method=method,
+            max_restarts=max_restarts,
+            random_seed=random_seed,
+        )
         order = np.argsort(np.real(pairs.values))
         values = pairs.values[order]
         exy = np.zeros((self.n_ex + self.n_ey, num_modes), dtype=complex)
@@ -199,7 +210,7 @@ class WaveguideKernel2D(WaveguideKernel):
         valid = abs(neff) > cutoff_tolerance
         gamma = 1j * neff
         inverse = np.divide(1.0, gamma, out=np.zeros_like(gamma), where=valid)
-        hxy_reduced = Q_reduced @ exy @ diags(inverse, format="csr")
+        hxy_reduced = (Q_reduced @ exy) * inverse
         hxy = np.zeros((self.n_hx + self.n_hy, num_modes), dtype=complex)
         hxy[free_h] = hxy_reduced
         field_residuals = np.maximum(

@@ -1,17 +1,13 @@
-"""Result types shared by every solver family, and the single file loader.
+"""Shared case, mode and sweep interfaces. Mode indices are zero-based."""
 
-``Result`` carries what every solve has: the solver family, the grid, a
-:class:`SolveInfo` and free-form metadata. ``FieldResult`` adds sampled
-fields at one frequency; ``ModeResult`` adds effective indices. Scattering,
-band-structure and tracked-sweep results build on these. Every result has
-``plot()``, ``show()`` and ``save()``; :func:`load` reads any saved result.
-"""
-
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from numbers import Integral
 from pathlib import Path
 
 import numpy as np
 
+from .backend import BACKENDS
 from .constants import C0
 from .errors import ConfigurationError, PersistenceError
 
@@ -20,30 +16,7 @@ QUANTITIES = {"real": np.real, "imag": np.imag, "magnitude": np.abs, "phase": np
 
 @dataclass(frozen=True, kw_only=True)
 class SolveInfo:
-    """How a result was computed, with the same fields for every solver.
-
-    Attributes
-    ----------
-    device : str
-        ``"cpu"``, ``"hybrid"`` or ``"cuda"`` (the canonical gpu alias).
-    method : str
-        ``"arpack"`` or ``"refined"`` for CPU eigenproblems,
-        ``"cuda-refined"`` for resident GPU, ``"cuda-hybrid-refined"`` for
-        hybrid eigenproblems, and ``"direct"``
-        for driven (scattering) solves.
-    tol : float
-        Requested eigensolver tolerance (0 means machine precision).
-    guess : complex or None
-        The search target actually used: an effective index for mode
-        solvers, a frequency in hertz for band structures, ``None`` for
-        scattering.
-    residuals : ndarray
-        Normwise backward error of each returned solution,
-        ``||A x - lambda B x|| / ((||A|| + |lambda| ||B||) ||x||)``, or the
-        relative residual of the linear system for driven solves.
-    field_residuals : ndarray or None
-        Residuals of the reconstructed field equations, where computed.
-    """
+    """Numerical diagnostics. Eigenpair residuals are normwise backward errors."""
 
     device: str
     method: str
@@ -51,32 +24,41 @@ class SolveInfo:
     guess: complex | None
     residuals: np.ndarray
     field_residuals: np.ndarray | None = None
+    extra: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        if self.device == "hybrid" and self.method in ("arpack", "refined"):
-            object.__setattr__(self, "method", "cuda-hybrid-refined")
-        if self.device == "cuda" and self.method in ("arpack", "refined"):
-            object.__setattr__(self, "method", "cuda-refined")
+        if self.device in ("hybrid", "cuda") and self.method in ("arpack", "refined"):
+            object.__setattr__(self, "method", BACKENDS[self.device] + "-refined")
+
+    @property
+    def backend(self):
+        return BACKENDS[self.device]
 
     @property
     def converged(self):
-        """True when every residual is at most ``max(1e-8, 100 * tol)``."""
-        residuals = np.asarray(self.residuals)
-        return bool(residuals.size == 0 or np.all(residuals <= max(1e-8, 100 * self.tol)))
+        """Whether all returned solutions meet the backward-error threshold."""
+        return bool(np.all(np.asarray(self.residuals) <= max(1e-8, 100 * self.tol)))
+
+    def as_dict(self):
+        return (
+            dict(
+                backend=self.backend,
+                method=self.method,
+                tolerance=self.tol,
+                guess=self.guess,
+                residuals=self.residuals,
+                field_residuals=self.field_residuals,
+                converged=self.converged,
+            )
+            | self.extra
+        )
 
 
-@dataclass(frozen=True, kw_only=True)
 class Result:
-    """Base class of every result."""
-
-    family: str
-    grid: object
-    info: SolveInfo
-    metadata: dict = field(default_factory=dict)
-    _kind = "result"
+    """Every solver returns a case or a sequence of cases with the same archive and viewer."""
 
     def save(self, path):
-        """Write the result to an HDF5 file and return its path. Read it back with :func:`fdfd.load`."""
+        """Atomically write an HDF5 archive for :func:`fdfd.load`."""
         from .persistence import atomic_h5, write_header, write_value
 
         with atomic_h5(path) as handle:
@@ -85,252 +67,409 @@ class Result:
         return Path(path)
 
     def show(self, *, block=True):
-        """Open the family's interactive Matplotlib viewer and return its figure."""
-        from importlib import import_module
+        """Inspect the fields, mesh and solve details in the optional desktop viewer."""
+        from .viewer import show
 
-        if not isinstance(block, bool):
-            raise ConfigurationError("block must be a boolean.")
-        return import_module(f"fdfd.{self.family}.viewer").show_result(self, block=block)
-
-    def plot(self, *, mode=None, component=None, quantity="real"):
-        """Return a static Matplotlib figure; see the subclass for the arguments."""
-        from matplotlib.figure import Figure
-
-        figure = Figure(figsize=(7, 5))
-        self._draw(figure.subplots(), mode=mode, component=component, quantity=quantity)
-        figure.tight_layout()
-        return figure
+        return show(self, block=block)
 
 
 @dataclass(frozen=True, kw_only=True)
 class FieldResult(Result):
-    """Fields sampled on their staggered Yee locations at one frequency.
+    """Yee samples. The last array axis selects the solution."""
 
-    ``fields[name]`` has shape ``(*samples, n)`` where the last axis indexes
-    the returned solutions; ``field_coordinates[name]`` gives the sample
-    coordinates along each physical axis in metres.
-    """
-
-    frequency: float
+    family: str
+    grid: object
+    info: SolveInfo
     fields: dict
     field_coordinates: dict
+    metadata: dict = field(default_factory=dict)
     _kind = "fields"
 
     def __len__(self):
         return next(iter(self.fields.values())).shape[-1]
 
-    def _default_component(self):
-        return next((name for name, values in self.fields.items() if np.any(values)), next(iter(self.fields)))
+    @property
+    def mesh_data(self):
+        return self.grid
 
-    def _title(self, index):
-        return ""
+    @property
+    def dimension(self):
+        return len(self.grid.axes)
 
-    def _draw(self, ax, *, mode=None, component=None, quantity="real", plane=None, position=None):
-        mode = 1 if mode is None else mode
-        if isinstance(mode, bool) or int(mode) != mode or not 1 <= mode <= len(self):
-            raise ConfigurationError(f"mode must be a one-based integer from 1 to {len(self)}.")
-        index = int(mode) - 1
-        name = self._default_component() if component is None else component
-        if name not in self.fields:
-            raise ConfigurationError(f"Available components: {tuple(self.fields)}.")
-        operation = QUANTITIES.get(quantity)
-        if operation is None:
-            raise ConfigurationError(f"quantity must be one of {tuple(QUANTITIES)}.")
-        raw = np.asarray(self.fields[name])[..., index]
-        coordinates = self.field_coordinates[name]
-        axes = self.grid.axes
-        if raw.ndim == 3:
-            plane = "xy" if plane is None else plane
-            if plane not in ("xy", "xz", "yz"):
-                raise ConfigurationError("plane must be xy, xz, or yz.")
-            cut = next(i for i, a in enumerate(axes) if a not in plane)
-            position = np.mean(coordinates[cut]) if position is None else float(position)
-            raw = np.take(raw, int(np.argmin(abs(coordinates[cut] - position))), axis=cut)
-            coordinates = tuple(c for i, c in enumerate(coordinates) if i != cut)
-            axes = tuple(a for i, a in enumerate(axes) if i != cut)
-        values = operation(raw)
-        if values.ndim == 1:
-            ax.plot(coordinates[0], values)
-            ax.set(xlabel=axes[0] + " (m)", ylabel=f"{name} ({quantity})")
-        else:
-            if axes == ("x", "z"):
-                # Periodic cells read naturally with z (the period) horizontal.
-                coordinates, axes, values = coordinates[::-1], axes[::-1], values.T
-            ax.pcolormesh(*coordinates, values.T, shading="auto", cmap="viridis")
-            ax.set(xlabel=axes[0] + " (m)", ylabel=axes[1] + " (m)", aspect="equal")
-        ax.set_title(f"{self.family}: {name} ({quantity}){self._title(index)}")
+    @property
+    def solve_info(self):
+        data = self.info.as_dict()
+        data.setdefault("resolution", self.grid.resolution)
+        if getattr(self, "tracking", ()):
+            data["mode_tracking"] = self.tracking
+            data["next_mode_id"] = self.metadata["next_mode_id"]
+        return data
 
-    def plot(self, *, mode=None, component=None, quantity="real", plane=None, position=None):
-        """Plot one field component.
+    def plot(
+        self,
+        *,
+        mode=0,
+        component=None,
+        quantity="real",
+        plane=None,
+        position=None,
+        mesh=False,
+        material=False,
+    ):
+        """Return a static Matplotlib figure for a zero-based solution index."""
+        from .plotting import plot_result
 
-        Parameters
-        ----------
-        mode : int, optional
-            One-based solution index (default 1).
-        component : str, optional
-            ``"Ex"`` ... ``"Hz"``; defaults to the first nonzero component.
-        quantity : {"real", "imag", "magnitude", "phase"}
-        plane, position : optional
-            For 3D results, the slice plane (``"xy"``, ``"xz"``, ``"yz"``)
-            and its position in metres (default: the domain centre).
-        """
-        from matplotlib.figure import Figure
-
-        figure = Figure(figsize=(7, 5))
-        self._draw(
-            figure.subplots(),
+        return plot_result(
+            self,
             mode=mode,
             component=component,
             quantity=quantity,
             plane=plane,
             position=position,
+            mesh=mesh,
+            material=material,
         )
-        figure.tight_layout()
-        return figure
+
+
+@dataclass(frozen=True)
+class FieldSamples(Mapping):
+    """A single field with component-specific Yee coordinates in metres."""
+
+    values: dict = field()
+    coordinates: dict
+    metadata: dict = field(default_factory=dict)
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+    def __iter__(self):
+        return iter(self.values)
+
+    def __len__(self):
+        return len(self.values)
+
+    def component(self, name, quantity=None):
+        data = self.values[name]
+        if quantity is None:
+            return data
+        if quantity not in QUANTITIES:
+            raise ConfigurationError(f"quantity must be one of {tuple(QUANTITIES)}.")
+        return QUANTITIES[quantity](data)
+
+
+@dataclass(frozen=True)
+class Mode:
+    """A view of one eigenvector in the solver's native order."""
+
+    _case: object
+    index: int
+
+    @property
+    def rank(self):
+        return self.index + 1
+
+    @property
+    def frequency(self):
+        if self._case.family == "eigenfrequency":
+            return self._case.frequencies[self.index]
+        return self._case.frequency
+
+    @property
+    def polarization(self):
+        return self._case.polarizations[self.index]
+
+    @property
+    def residual(self):
+        return self._case.info.residuals[self.index]
+
+    @property
+    def fields(self):
+        values = {key: v[..., self.index] for key, v in self._case.fields.items()}
+        return FieldSamples(values, self._case.field_coordinates, self._case.metadata)
+
+    @property
+    def metadata(self):
+        return self._case.tracking[self.index] if self._case.tracking else {}
+
+    @property
+    def mode_id(self):
+        return self.metadata.get("mode_id")
+
+    @property
+    def tracking(self):
+        from ._modal import ModeIdentity
+
+        return ModeIdentity.from_metadata(self.metadata)
+
+    @property
+    def identity(self):
+        return self.tracking
+
+    @property
+    def pml_fraction(self):
+        return self._case.pml_fractions[self.index]
+
+    def component(self, name, quantity=None):
+        """Return a Cartesian field on its own staggered samples."""
+        return self.fields.component(name, quantity)
+
+    def plot(self, **kwargs):
+        return self._case.plot(mode=self.index, **kwargs)
+
+
+class PropagationMode(Mode):
+    """One waveguide or Bloch mode, with SI propagation and attenuation constants."""
+
+    @property
+    def neff(self):
+        return self._case.neff[self.index]
+
+    @property
+    def beta(self):
+        return self.neff * self._case.k0
+
+    @property
+    def alpha(self):
+        return -self.beta.imag
+
+    @property
+    def gamma(self):
+        """Propagation constant in the exp(-gamma*z) representation."""
+        return 1j * self.beta
+
+    @property
+    def power(self):
+        return self._case.info.extra["power"][self.index]
+
+    @property
+    def direction(self):
+        return self._case.directions[self.index]
+
+
+class EigenfrequencyMode(Mode):
+    """Complex resonance and its total quality factor."""
+
+    @property
+    def pml_frequency_change(self):
+        changes = self._case.pml_frequency_changes
+        return None if changes is None else changes[self.index]
+
+    @property
+    def quality_factor(self):
+        f = self.frequency
+        change = self.pml_frequency_change
+        if f == 0 or (change is not None and abs(f.imag) <= max(abs(change.imag), 1e-12 * abs(f.real))):
+            return np.nan
+        return f.real / (2 * f.imag) if f.imag else np.inf
+
+
+def _key(index):
+    if isinstance(index, bool) or not isinstance(index, Integral) or index < 0:
+        raise ConfigurationError("mode_id must be a nonnegative integer.")
+    return int(index)
 
 
 @dataclass(frozen=True, kw_only=True)
-class ModeResult(FieldResult):
-    """Eigenmodes with complex effective indices ``neff`` (one per mode).
+class ModalResult(FieldResult, Sequence):
+    """A set of eigenvectors. Branch identity is separate from native order."""
 
-    Modes vary as ``exp(+i*omega*t - i*beta*z)`` with ``beta = neff * k0``;
-    passive modes have ``Im(neff) <= 0``.
-    """
+    polarizations: tuple
+    tracking: tuple = ()
 
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return tuple(self[i] for i in range(*index.indices(len(self))))
+        if isinstance(index, bool) or not isinstance(index, Integral) or not -len(self) <= index < len(self):
+            raise IndexError("Mode index out of range.")
+        cls = EigenfrequencyMode if self.family == "eigenfrequency" else PropagationMode
+        return cls(self, int(index) % len(self))
+
+    @property
+    def modes(self):
+        return tuple(self)
+
+    def mode(self, index=0):
+        """Return a native eigenvector by zero-based index."""
+        if isinstance(index, slice) or index < 0:
+            raise IndexError("Mode index out of range.")
+        return self[index]
+
+    def by_polarization(self, polarization):
+        """Return modes of a given polarization in their native order."""
+        return tuple(mode for mode in self if mode.polarization == polarization)
+
+    def by_id(self, mode_id):
+        """Return a resolved branch or raise KeyError for missing and ambiguous modes."""
+        key = _key(mode_id)
+        for mode in self:
+            if mode.mode_id == key:
+                return mode
+        raise KeyError(key)
+
+    def branch_fields(self, mode_id):
+        """Get phase-aligned samples, including transported vectors in a degenerate span."""
+        from ._modal import branch_fields
+
+        key = _key(mode_id)
+        values = branch_fields(self, key)
+        meta = dict(self.metadata, branch_id=key, transported=False)
+        for mode in self:
+            if key in mode.tracking.branch_ids and mode.tracking.status == "subspace":
+                meta["transported"] = True
+                if self.family == "periodic":
+                    meta["reference_beta"] = mode.beta
+                break
+        return FieldSamples(values, self.field_coordinates, meta)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModeResult(ModalResult):
+    """Waveguide or periodic modes at one frequency."""
+
+    frequency: float
     neff: np.ndarray
+    directions: tuple
+    pml_fractions: np.ndarray
 
     @property
     def k0(self):
-        """Free-space wavenumber in rad/m."""
         return 2 * np.pi * self.frequency / C0
 
     @property
     def beta(self):
-        """Complex propagation constants in rad/m."""
         return np.asarray(self.neff) * self.k0
 
     @property
+    def gamma(self):
+        return 1j * self.beta
+
+    @property
     def attenuation_constant(self):
-        """Field attenuation ``-Im(beta)`` in Np/m."""
         return -self.beta.imag
-
-    def __len__(self):
-        return len(self.neff)
-
-    def _title(self, index):
-        value = complex(self.neff[index])
-        return f"\nmode {index + 1}, neff = {value.real:.6g}{value.imag:+.6g}j"
 
 
 @dataclass(frozen=True, kw_only=True)
 class ScatteringResult(FieldResult):
-    """Total/scattered fields of one driven solve (``len(result) == 1``)."""
+    """Driven solution and bistatic scattering width for plane waves."""
 
+    frequency: float
     polarization: str
+    scattered_fields: dict
+
+    @property
+    def total_fields(self):
+        return self.fields
+
+    @property
+    def incident_fields(self):
+        return {key: values - self.scattered_fields[key] for key, values in self.fields.items()}
+
+    def radar_cross_section(self, directions):
+        """Return the 2D bistatic scattering width in metres for each (x, y) direction."""
+        from ..scattering.farfield import scattering_width
+
+        return scattering_width(self, directions)
+
+    def rcs(self, angles):
+        """Evaluate scattering width at azimuths in radians from +x towards +y."""
+        angles = np.atleast_1d(angles)
+        return self.radar_cross_section(np.column_stack((np.cos(angles), np.sin(angles))))
 
 
 @dataclass(frozen=True, kw_only=True)
-class BandResult(Result):
-    """Complex eigenfrequencies along a Bloch path.
+class Sweep(Result, Sequence):
+    """An ordered sequence of solved cases, archived together."""
 
-    ``frequencies[pol]`` has shape ``(num_modes, len(path))`` in hertz for each
-    solved polarization. Passive loss gives ``Im(f) >= 0`` under
-    ``exp(+i*omega*t)``.
-    """
+    cases: tuple
+    _kind = "sweep"
 
-    beta_path: np.ndarray
-    frequencies: dict
-    _kind = "bands"
+    def __post_init__(self):
+        if not self.cases or any(case.family != self.cases[0].family for case in self.cases):
+            raise ConfigurationError("A sweep needs at least one case and one solver family.")
+
+    def __len__(self):
+        return len(self.cases)
+
+    def __getitem__(self, index):
+        return self.cases[index]
 
     @property
-    def path_distance(self):
-        """Cumulative distance along the Bloch path in rad/m."""
-        return np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(self.beta_path, axis=1), axis=0))]
+    def family(self):
+        return self.cases[0].family
 
     @property
-    def normalized_frequencies(self):
-        """Frequencies normalized as ``f * a / c`` with ``a`` the x period."""
-        period = self.grid.bounds[0][1] - self.grid.bounds[0][0]
-        return {key: value * period / C0 for key, value in self.frequencies.items()}
+    def frequencies(self):
+        return np.array([case.frequency for case in self.cases])
 
-    def _draw(self, ax, *, mode=None, component=None, quantity="real"):
-        operation = QUANTITIES.get(quantity)
-        if operation is None or quantity == "phase":
-            raise ConfigurationError("quantity must be real, imag, or magnitude.")
-        selected = tuple(self.frequencies) if component is None else (component,)
-        for polarization in selected:
-            if polarization not in self.frequencies:
-                raise ConfigurationError(f"Available polarizations: {tuple(self.frequencies)}.")
-            values = self.frequencies[polarization]
-            bands = range(1, len(values) + 1) if mode is None else (mode,)
-            for band in bands:
-                if isinstance(band, bool) or int(band) != band or not 1 <= band <= len(values):
-                    raise ConfigurationError("mode must be a one-based band number.")
-                ax.plot(
-                    self.path_distance, operation(values[int(band) - 1]) / 1e9, label=f"{polarization} {band}"
-                )
-        ax.set(xlabel="Distance along Bloch path (rad/m)", ylabel=f"Frequency ({quantity}, GHz)")
-        ax.legend()
-        ax.grid(alpha=0.25)
+    @property
+    def solve_info(self):
+        return tuple(case.solve_info for case in self.cases)
 
-    def plot(self, *, mode=None, component=None, quantity="real"):
-        """Plot bands against path distance.
+    def plot(self, *, case=None, show=False, connect=None, **field_options):
+        """Plot the sweep chart, or select a zero-based case for a static field plot."""
+        if case is not None:
+            if show or connect is not None:
+                raise ConfigurationError("show and connect apply to sweep charts only.")
+            return self.cases[case].plot(**field_options)
+        if field_options:
+            raise ConfigurationError("Select a case to plot its fields.")
+        from .plotting import plot_sweep
 
-        Parameters
-        ----------
-        mode : int, optional
-            One-based band number; all bands by default.
-        component : {"TE", "TM"}, optional
-            Polarization; all solved polarizations by default.
-        quantity : {"real", "imag", "magnitude"}
-        """
-        return super().plot(mode=mode, component=component, quantity=quantity)
+        return plot_sweep(self, show=show, connect=connect)
+
+
+class ModalSweep(Sweep):
+    """Branch access shared by frequency and wavevector sweeps."""
+
+    def branch(self, mode_id):
+        key = _key(mode_id)
+        return tuple(next((m for m in case if m.mode_id == key), None) for case in self)
+
+    def plot_dispersion(self, *, show=False, connect=None):
+        return self.plot(show=show, connect=connect)
+
+
+class ModeSweep(ModalSweep):
+    """Guided or Bloch modes sampled in increasing frequency order."""
+
+    @property
+    def neff(self):
+        """Native-order indices by sample, padded with NaNs for missing modes."""
+        data = np.full((len(self), max(map(len, self))), np.nan + 0j)
+        for i, case in enumerate(self):
+            data[i, : len(case)] = case.neff
+        return data
 
 
 def _registry():
-    from ..tracking import contracts as tracking
+    from ..eigenfrequency.results import EigenfrequencyModes, EigenfrequencySweep
     from .grid import GridData
 
-    types = [
+    types = (
         GridData,
         SolveInfo,
         ModeResult,
         ScatteringResult,
-        BandResult,
-        tracking.PortSpec,
-        tracking.TrackingConfig,
-        tracking.CandidateSet,
-        tracking.TrackingSample,
-        tracking.TrackedSweep,
-        tracking.PortMode,
-    ]
+        Sweep,
+        ModeSweep,
+        EigenfrequencyModes,
+        EigenfrequencySweep,
+    )
     return {cls.__name__: cls for cls in types}
 
 
 def load(path):
-    """Read any result written by ``Result.save``.
-
-    Returns
-    -------
-    Result
-        A :class:`ModeResult`, :class:`ScatteringResult`, :class:`BandResult`
-        or :class:`fdfd.tracking.TrackedSweep`, as recorded in the file.
-
-    Raises
-    ------
-    PersistenceError
-        If the file is missing, corrupt, or not an fdfd 2.x result.
-    """
+    """Load any FDFD case or sweep from a data-only HDF5 archive."""
     import h5py
 
     from .persistence import read_header, read_value
 
     try:
         with h5py.File(path, "r") as handle:
-            family, _ = read_header(handle)
+            family, kind = read_header(handle)
             result = read_value(handle["result"], _registry())
-    except (OSError, KeyError, TypeError) as exc:
+    except (OSError, KeyError, TypeError, ValueError) as exc:
         raise PersistenceError(f"Cannot load {path}: {exc}") from exc
-    if not isinstance(result, Result) or result.family != family:
-        raise PersistenceError(f"{path} does not contain a {family!r} result.")
+    if not isinstance(result, Result) or result.family != family or result._kind != kind:
+        raise PersistenceError(f"{path} does not contain a {family!r} {kind}.")
     return result

@@ -1,5 +1,6 @@
 """An anisotropic layer between two PMC walls."""
 
+import sys
 from pathlib import Path
 
 import fdfd
@@ -15,9 +16,10 @@ solver.add_layer(x_range=(2.9e-3, 3e-3), material=materials.PMC, name="lower wal
 solver.add_layer(x_range=(4.5e-3, 4.6e-3), material=materials.PMC, name="upper wall")
 solver.add_pml(thickness=800e-6)
 solver.mesh(resolution=800)
-result = solver.solve(device="auto", num_modes=4)
+result = solver.solve(backend="auto", num_modes=4)
 
 print("Effective indices:", result.neff)
 OUTPUT.mkdir(parents=True, exist_ok=True)
 result.save(OUTPUT / "modes.h5")
-result.show()
+if "--show" in sys.argv:
+    result.show()

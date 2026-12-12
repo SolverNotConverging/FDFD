@@ -1,108 +1,71 @@
 Getting started
 ===============
 
-Installation
+Install from a checkout with ``python -m pip install -e .`` or
+``python -m pip install -e ".[viewer]"`` for interactive viewing.
+Run ``python -m fdfd info`` to inspect the environment.
+
+A first mode
 ------------
 
-From a checkout, in a Python 3.10+ environment:
+.. code-block:: python
 
-.. code-block:: console
+   import fdfd
 
-   pip install -e .
+   solver = fdfd.ModeSolver2D(frequency=10e9, x_range=22.86e-3, y_range=10.16e-3)
+   solver.mesh(resolution=(48, 24))
+   modes = solver.solve(num_modes=1)
+   print(modes[0].neff, modes[0].residual)
+   modes.plot(component="Ey", quantity="magnitude").savefig("mode.png")
+   modes.save("guide.h5")
 
-or, with `uv <https://docs.astral.sh/uv/>`_, ``uv sync`` (which also installs
-the test and lint tools). GPU acceleration and the compiled Arnoldi kernels are
-optional; see :doc:`acceleration`. ``python -m fdfd info`` reports what is
-available.
+The default PEC box supports the fundamental rectangular-guide mode.
+``modes[0].neff.real`` should be close to 0.755. Every field component
+has its own coordinates. For example, ``modes[0].fields["Ey"]`` has
+49 by 24 samples at these settings.
 
-The workflow
-------------
+Geometry and resolution
+-----------------------
 
-Every solver follows the same five steps.
+A scalar domain length covers zero to that value in metres.
+Use a pair to translate the domain. Add geometry with the solver's
+convenience methods or pass a shape from ``fdfd.shapes`` to
+``add_geometry``. Geometry edits invalidate solved data.
 
-1. **Construct** the solver with its frequency (except band structures) and
-   domain. All arguments are keyword-only, lengths are in metres and ranges are
-   ``(min, max)`` pairs.
+.. code-block:: python
 
-2. **Add geometry.** Define :class:`~fdfd.Material` objects once and assign
-   them to shapes. Every solver has :meth:`add_geometry` for any
-   :mod:`fdfd.shapes` shape, plus convenience methods such as
-   ``add_rectangle``. Later objects win where shapes overlap. Each call returns
-   a handle for :meth:`set_material`, :meth:`set_shape` or :meth:`remove`.
+   insert = solver.add_rectangle(
+       name="insert", x_range=(9e-3, 14e-3), y_range=(0, 10.16e-3),
+       material=fdfd.Material(name="glass", epsilon=2.25 - 0.01j),
+   )
+   solver.mesh("Fine")
+   loaded = solver.solve(num_modes=2)
+   solver.remove(geometry=insert)
 
-   .. code-block:: python
+Select one sizing method. ``resolution`` sets the exact cell counts,
+``max_element_size`` bounds all cell widths, and a named preset such as
+``"Normal"`` or ``"Fine"`` estimates a uniform grid. Presets span
+``"Extremely coarse"`` through ``"Extremely fine"``. At a prescribed
+frequency they use the largest material index and a minimum cell count.
+An eigenfrequency problem has no prescribed wavelength, so its presets
+use the minimum count alone. Use explicit counts when thin features need
+more cells. Check convergence with at least two grids.
 
-      import fdfd
-      from fdfd import materials, shapes
+Continuation and archives
+-------------------------
 
-      substrate = fdfd.Material(name="substrate", epsilon=3.55 - 0.01j)
-      solver = fdfd.ModeSolver2D(frequency=50e9, x_range=(0, 12e-3), y_range=(0, 10e-3))
-      solver.add_rectangle(x_range=(2e-3, 10e-3), y_range=(4e-3, 5e-3), material=substrate)
-      solver.add_rectangle(x_range=(5e-3, 7e-3), y_range=(5e-3, 5.1e-3), material=materials.copper)
+.. code-block:: python
 
-3. **Add a PML** where the domain should be open (``"all"``, an axis such as
-   ``"x"``, or a side such as ``"x+"``):
+   sweep = solver.sweep(frequencies=[9e9, 10e9, 11e9], num_modes=1, tracking=True)
+   sweep.save("sweep.h5")
+   same = fdfd.load("sweep.h5")
+   same.plot_dispersion().savefig("dispersion.png")
+   same.plot(case=1, mode=0, component="Ey").savefig("middle.png")
+   next_case = solver.solve(frequency=11.5e9, num_modes=1, reference=same[-1])
 
-   .. code-block:: python
-
-      solver.add_pml(thickness=1e-3, sides="y+")
-
-4. **Mesh** with a cell count or a maximum cell size. ``subpixels`` (default 8)
-   controls how finely material interfaces are averaged:
-
-   .. code-block:: python
-
-      solver.mesh(resolution=(120, 100))
-      # or: solver.mesh(max_element_size=0.1e-3)
-
-   :func:`fdfd.suggest_resolution` gives a starting cell count from the
-   shortest wavelength in the problem.
-
-5. **Solve**, then inspect, save and reload the result:
-
-   .. code-block:: python
-
-      result = solver.solve(num_modes=4, device="auto")
-      print(result.neff, result.info.converged)
-      result.show()                    # interactive viewer
-      result.plot(mode=2, component="Ey", quantity="magnitude").savefig("ey.png")
-      result.save("modes.h5")
-      same = fdfd.load("modes.h5")     # any result type
-
-Solve arguments
----------------
-
-The same names mean the same thing everywhere:
-
-``num_modes``
-   Number of eigensolutions returned (modal solvers).
-``guess``
-   Where to search: an effective index for mode solvers, a frequency in hertz
-   for band structures. ``None`` picks a sensible default (fundamental modes,
-   or the lowest bands).
-``polarization``
-   ``"TE"``, ``"TM"`` or ``"both"`` for scalar 1D/2D problems. Full-vector
-   solvers have no polarization.
-``tol``
-   Eigensolver tolerance; 0 means machine precision.
-``device``
-   ``"cpu"`` (SciPy), ``"cuda"`` (cuDSS on the GPU) or ``"auto"`` (CUDA when
-   available, otherwise CPU).
-``method``
-   ``"arpack"`` or ``"refined"`` Arnoldi (modal solvers).
-
-Results
--------
-
-All results derive from :class:`~fdfd.Result` and share ``family``, ``grid``,
-``info`` (a :class:`~fdfd.SolveInfo`), ``metadata``, ``plot()``, ``show()``
-and ``save()``. :class:`~fdfd.ModeResult` adds ``neff``, ``beta`` and
-``attenuation_constant``; field results store each component on its own Yee
-lattice with explicit ``field_coordinates``.
-
-Examples
---------
-
-The ``examples/`` folder has runnable scripts for every solver, grouped by
-family. Each writes its results to an ``outputs/`` folder next to it, and
-``examples/postprocessing/inspect_result.py`` reopens any saved result.
+Modal sweeps use ``frequencies`` for propagation problems and ``kpoints``
+for resonances. See :doc:`mode_identity` for tracking through crossings.
+The configured frequency stays fixed when using an override. Inspect the
+latest result with ``solver.result`` or call ``solver.save(path)``.
+``fdfd inspect sweep.h5`` reads the archive header and case count.
+``fdfd view sweep.h5`` opens the :doc:`viewer`.

@@ -36,7 +36,7 @@ def parallel_plate(wall, *, aperture_cells=100, wall_cells=1):
         name="right",
     )
     solver.mesh(resolution=aperture_cells + 2 * wall_cells, subpixels=1)
-    return {pol: solver.solve(num_modes=1, polarization=pol, guess=1.0).neff[0] for pol in ("TE", "TM")}
+    return {pol: solver.solve(num_modes=1, polarization=pol, neff_guess=1.0).neff[0] for pol in ("TE", "TM")}
 
 
 def test_installed_half_cell_rows_and_material_loads():
@@ -134,7 +134,7 @@ def test_conductors_may_not_overlap_or_touch_an_impedance_surface(kind):
 def test_impedance_surface_may_not_touch_the_pml():
     solver = fdfd.ModeSolver1D(frequency=10e9, x_range=(0.0, 0.08))
     solver.add_layer(x_range=(0.02, 0.03), material=materials.copper)
-    solver.add_pml(thickness=0.02, sides="x-")
+    solver.add_pml(thickness=0.02, direction="x-")
     with pytest.raises(ValueError, match="PML"):
         solver.mesh(resolution=8, subpixels=1)
 

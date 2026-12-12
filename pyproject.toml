@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fdfd"
-version = "2.1.2"
+version = "3.0.0"
 description = "Finite-difference frequency-domain electromagnetic solvers"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,6 +15,7 @@ dependencies = [
   "scipy>=1.12,<2",
   "matplotlib>=3.8,<4",
   "h5py>=3.15,<4",
+  "threadpoolctl>=3.5",
   "tqdm>=4.66,<5",
 ]
 
@@ -22,6 +23,7 @@ dependencies = [
 Repository = "https://github.com/SolverNotConverging/FDFD"
 
 [project.optional-dependencies]
+viewer = ["pyvista>=0.44", "pyvistaqt>=0.11", "PySide6>=6.6,<7"]
 cuda12 = ["cupy-cuda12x>=13.6,<15", "nvidia-cudss-cu12>=0.8,<0.9"]
 cuda13 = ["cupy-cuda13x>=14,<15", "nvidia-cudss-cu13>=0.8,<0.9"]
 
@@ -39,6 +41,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+namespaces = false
 
 [tool.setuptools.package-data]
 "fdfd.core" = ["*.pyx", "*.cu"]

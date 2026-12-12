@@ -16,7 +16,6 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import FormatStrFormatter
 
 import fdfd
-from fdfd import materials, shapes
 from fdfd.core.constants import C0
 
 DEFAULT_OUTPUT = Path(__file__).parent / "outputs" / Path(__file__).stem
@@ -31,17 +30,10 @@ def compare(levels=(8, 12, 16)):
     for cells_x in levels:
         cells_y = max(4, round(cells_x * height / width))
         start = perf_counter()
-        # One solid cell on each side puts the PEC inner faces exactly at the
-        # requested clear width and height for every resolution.
         dx, dy = width / cells_x, height / cells_y
-        bounds = ((-dx, width + dx), (-dy, height + dy))
-        solver = fdfd.ModeSolver2D(frequency=frequency, x_range=bounds[0], y_range=bounds[1])
-        wall = shapes.Difference(
-            shape=shapes.Rectangle(bounds=bounds), tool=shapes.Rectangle(bounds=((0.0, width), (0.0, height)))
-        )
-        solver.add_geometry(shape=wall, material=materials.PEC, name="wall")
-        solver.mesh(resolution=(cells_x + 2, cells_y + 2), subpixels=1)
-        result = solver.solve(num_modes=1, guess=exact_neff)
+        solver = fdfd.ModeSolver2D(frequency=frequency, x_range=width, y_range=height)
+        solver.mesh(resolution=(cells_x, cells_y))
+        result = solver.solve(num_modes=1, neff_guess=exact_neff)
         neff = result.neff[0]
         row = dict(
             cells_x=cells_x,

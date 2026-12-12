@@ -1,18 +1,23 @@
 """TM plane-wave scattering by a dielectric cylinder."""
 
+import sys
 from pathlib import Path
 
 import fdfd
 
 OUTPUT = Path(__file__).parent / "outputs" / Path(__file__).stem
 
-solver = fdfd.ScatteringSolver2D(frequency=3e9, x_range=(-150e-3, 150e-3), y_range=(-150e-3, 150e-3))
+solver = fdfd.ScatteringSolver2D(
+    polarization="TM", direction=(1, 0), frequency=3e9, x_range=(-150e-3, 150e-3), y_range=(-150e-3, 150e-3)
+)
 solver.add_circle(center=(0.0, 0.0), radius=25e-3, material=fdfd.Material(name="cylinder", epsilon=4.0))
 solver.add_pml(thickness=50e-3)
-solver.set_source(kind="plane_wave", angle=0.0, inset=75e-3)
+solver.add_nf2ff(distance="auto")
 solver.mesh(resolution=(120, 120))
-result = solver.solve(device="auto", polarization="TM")
+result = solver.solve(backend="auto")
+print("Backward and forward scattering widths (m)", result.radar_cross_section([[-1, 0], [1, 0]]))
 
 OUTPUT.mkdir(parents=True, exist_ok=True)
 result.save(OUTPUT / "scattering.h5")
-result.show()
+if "--show" in sys.argv:
+    result.show()

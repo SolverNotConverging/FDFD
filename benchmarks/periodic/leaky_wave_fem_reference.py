@@ -78,9 +78,18 @@ def compare(resolutions, frequencies=(20e9,), case="antenna"):
         )
         if case == "antenna":
             solver.add_rectangle(x_range=(1.27e-3, 1.32e-3), z_range=(1e-3, 2e-3), material=materials.PEC)
-        solver.add_pml(thickness=2.5e-3, sides="x+", order=3, strength=5.0)
+        solver.add_pml(thickness=2.5e-3, direction="x+", order=3, sigma_max=5.0)
         solver.mesh(resolution=(nx, nz))
-        result = solver.solve(num_modes=4, polarization="TM", guess=0.0, tol=1e-9, ncv=36)
+        result = solver.solve(
+            num_modes=4,
+            polarization="TM",
+            selection=fdfd.ModeSelection(
+                direction="all", max_pml_fraction=None, max_pml_growth=None, brillouin_zone="extended"
+            ),
+            neff_guess=0.0,
+            eigensolver_tolerance=1e-9,
+            ncv=36,
+        )
         reference_indices, calculated_indices = linear_sum_assignment(
             np.abs(reference[:, None] - result.neff[None, :])
         )

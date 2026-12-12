@@ -6,8 +6,6 @@ python examples/postprocessing/inspect_result.py path/to/result.h5
 import argparse
 from pathlib import Path
 
-import numpy as np
-
 import fdfd
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -16,9 +14,7 @@ args = parser.parse_args()
 
 result = fdfd.load(args.path)
 print(f"{type(result).__name__} from the {result.family!r} solver")
-print(f"Grid: {result.grid.resolution} cells over {result.grid.bounds} m")
-print(f"Solve: {result.info.method} on {result.info.device}")
-print(f"Largest backward error: {np.max(result.info.residuals):.2e}")
-if isinstance(result, fdfd.ModeResult):
-    print("Effective indices:", result.neff)
+case = result[0] if isinstance(result, fdfd.Sweep) else result
+print("Grid resolution", case.grid.resolution)
+print("Solve details", case.solve_info)
 result.show()

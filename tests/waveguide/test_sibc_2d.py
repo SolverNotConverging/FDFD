@@ -174,7 +174,7 @@ def rectangular_guide(wall, *, aperture=(50, 25), wall_cells=1):
     solver.add_geometry(shape=frame, material=wall)
     solver.mesh(resolution=(aperture[0] + 2 * wall_cells, aperture[1] + 2 * wall_cells), subpixels=1)
     expected = np.sqrt(1 - (C0 / (2 * width * FREQUENCY)) ** 2)
-    return solver, solver.solve(num_modes=1, guess=expected), expected
+    return solver, solver.solve(num_modes=1, neff_guess=expected), expected
 
 
 def test_copper_te10_wall_loss_matches_first_order_theory():
@@ -230,6 +230,6 @@ def test_conductor_touching_an_impedance_surface_is_rejected(kind):
 def test_impedance_surface_touching_the_pml_is_rejected():
     solver = fdfd.ModeSolver2D(frequency=FREQUENCY, x_range=(0.0, 4e-3), y_range=(0.0, 4e-3))
     solver.add_rectangle(x_range=(1e-3, 2e-3), y_range=(0.0, 4e-3), material=materials.copper)
-    solver.add_pml(thickness=1e-3, sides="x-")
+    solver.add_pml(thickness=1e-3, direction="x-")
     with pytest.raises(ValueError, match="PML"):
         solver.mesh(resolution=(4, 4), subpixels=1)

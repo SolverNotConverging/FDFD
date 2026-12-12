@@ -1,10 +1,10 @@
 """Sphinx configuration. Build with: sphinx-build -W docs docs/_build/html"""
 
-from importlib.metadata import version as _version
+from fdfd import __version__
 
 project = "fdfd"
 author = "fdfd contributors"
-release = _version("fdfd")
+release = __version__
 version = ".".join(release.split(".")[:2])
 
 extensions = [

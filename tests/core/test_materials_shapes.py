@@ -84,11 +84,10 @@ def test_out_of_domain_shapes_need_clip():
 
 
 def test_capabilities_are_checked_when_geometry_is_added():
-    bands = fdfd.BandStructureSolver2D(x_range=(0.0, 1.0), y_range=(0.0, 1.0))
+    cavity = fdfd.EigenfrequencySolver2D(x_range=1, z_range=1)
+    cavity.add_circle(center=(0.5, 0.5), radius=0.2, material=Material(name="aniso", epsilon=(2, 3, 4)))
     with pytest.raises(BackendCapabilityError):
-        bands.add_circle(center=(0.5, 0.5), radius=0.2, material=materials.PEC)
-    with pytest.raises(BackendCapabilityError):
-        bands.add_circle(center=(0.5, 0.5), radius=0.2, material=Material(name="aniso", epsilon=(2, 3, 4)))
+        cavity.add_circle(center=(0.5, 0.5), radius=0.2, material=materials.copper)
     scattering = fdfd.ScatteringSolver2D(frequency=1e9, x_range=(0.0, 1.0), y_range=(0.0, 1.0))
     with pytest.raises(BackendCapabilityError):
         scattering.add_circle(center=(0.5, 0.5), radius=0.2, material=materials.PMC)

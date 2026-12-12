@@ -21,7 +21,7 @@ from .constants import TIME_CONVENTION
 from .errors import PersistenceError
 
 FORMAT = "fdfd-result"
-SCHEMA = "2.0"
+SCHEMA = "3.0"
 
 
 def write_header(handle, *, family, kind):
@@ -47,7 +47,7 @@ def read_header(handle):
         if actual != value:
             raise PersistenceError(
                 f"Not an fdfd {SCHEMA} result file: {key} is {actual!r}, expected {value!r}. "
-                "Files written by fdfd 1.x are not supported."
+                "Files written by earlier schemas are not supported."
             )
     try:
         return str(handle.attrs["solver_family"]), str(handle.attrs["result_kind"])
@@ -79,7 +79,7 @@ def write_value(parent, name, value):
         group.attrs["type"] = "none"
     elif isinstance(value, (str, bytes)):
         group.attrs.update(type="text", value=value.decode() if isinstance(value, bytes) else value)
-    elif isinstance(value, (bool, int, float, complex, np.number, np.ndarray)):
+    elif isinstance(value, (bool, np.bool_, int, float, complex, np.number, np.ndarray)):
         array = np.asarray(value)
         if array.dtype.kind not in "biufc":
             raise PersistenceError(f"Unsupported array dtype {array.dtype} at {group.name}.")

@@ -1,93 +1,106 @@
-# fdfd
+# FDFD
 
-Finite-difference frequency-domain (FDFD) electromagnetic solvers on Yee
-grids: waveguide modes, periodic (Bloch) modes, photonic band structures,
-2D scattering, and mode tracking across frequency. Every solver shares one
-workflow, one set of materials and shapes, and one result format.
+Frequency-domain electromagnetic solvers on staggered Cartesian Yee grids.
+Build a scene in SI units, choose a mesh, then solve a case or sweep a parameter.
+Each solver returns fields and diagnostics that can be plotted or saved to HDF5.
+
+| Solver | What varies | Guide | Examples |
+|---|---|---|---|
+| `ModeSolver1D`, `ModeSolver2D` | Propagation constant in a slab or cross-section | [Waveguides](docs/solvers/waveguide.rst) | [Scripts](examples/waveguide) |
+| `PeriodicModeSolver2D`, `PeriodicModeSolver3D` | Complex Bloch propagation constant at a given frequency | [Periodic cells](docs/solvers/periodic.rst) | [Scripts](examples/periodic) |
+| `EigenfrequencySolver2D`, `EigenfrequencySolver3D` | Resonant frequency at a given Bloch phase or in a cavity | [Eigenfrequencies](docs/solvers/eigenfrequency.rst) | [Scripts](examples/eigenfrequency) |
+| `ScatteringSolver2D` | Driven TE or TM fields and bistatic scattering width | [Scattering](docs/solvers/scattering.rst) | [Scripts](examples/scattering) |
+
+## Install
+
+Use Python 3.10 or newer from this checkout. The base package includes the
+SciPy solvers and Matplotlib plots. Install the viewer extra for interactive use.
+
+```sh
+python -m pip install -e ".[viewer]"
+python -m fdfd info
+```
+
+For a batch installation use `python -m pip install -e .`. For CUDA choose
+either `.[cuda12]` or `.[cuda13]` to match the installed NVIDIA runtime.
+The [acceleration guide](docs/acceleration.rst) explains backend selection.
+
+## Follow a waveguide mode
 
 ```python
 import fdfd
 
-solver = fdfd.ModeSolver2D(frequency=100e9, x_range=(0, 10e-3), y_range=(0, 10e-3))
-solver.add_circle(center=(5e-3, 5e-3), radius=3e-3, material=fdfd.Material(name="core", epsilon=6))
-solver.mesh(resolution=(50, 50))
-result = solver.solve(num_modes=4, device="auto")  # GPU if available, else CPU
-print(result.neff)
-result.save("modes.h5")  # fdfd.load("modes.h5") reads any result
-result.show()
+solver = fdfd.ModeSolver2D(
+    frequency=10e9,
+    x_range=22.86e-3,
+    y_range=10.16e-3,
+    boundary=fdfd.materials.PEC,
+)
+solver.mesh("Fine")
+modes = solver.solve(num_modes=1, backend="auto")
+print(modes[0].neff, modes[0].alpha, modes.solve_info["backend"])
+
+sweep = solver.sweep(
+    frequencies=[9e9, 10e9, 11e9],
+    num_modes=2,
+    tracking=True,
+    reference=modes,
+)
+sweep.save("guide.h5")
+sweep.plot_dispersion().savefig("dispersion.png")
+sweep.show()
 ```
 
-| Solver | Problem |
-| --- | --- |
-| `ModeSolver1D`, `ModeSolver2D` | Guided modes of slabs and waveguide cross-sections, including metal wall loss |
-| `PeriodicModeSolver2D`, `PeriodicModeSolver3D` | Complex Bloch modes of structures periodic along z, e.g. leaky-wave antennas |
-| `BandStructureSolver2D` | Photonic bands of a cell periodic in x and y |
-| `ScatteringSolver2D` | TE/TM plane-wave or line-source scattering |
-| `ModeTracker1D`, `ModeTracker2D` | Modes followed through crossings and cutoff over a frequency sweep, with verification |
+The first mode has `neff` near 0.755 at 10 GHz. Use `sweep.branch(0)` for
+its resolved eigenvectors and `sweep[i].branch_fields(0)` for a continuous
+field through a degenerate subspace. [Tracking](docs/mode_identity.rst)
+uses the symmetries of the sampled cross-section, up to **C4v** on a square
+Yee grid. A circular boundary alone cannot establish continuous rotational symmetry.
 
-## Install
+## Sweep a Bloch wavevector
 
-Python 3.10 or later. **CUDA is completely optional.** The standard installation
-supports all solvers on the CPU and requires no NVIDIA GPU, CUDA toolkit, CuPy or
-cuDSS:
+```python
+import fdfd
 
-```sh
-python -m pip install fdfd
+cell = fdfd.EigenfrequencySolver2D(
+    x_range=0.01,
+    z_range=0.01,
+    periodic_axes=("x", "z"),
+    polarization="TE",
+)
+cell.add_circle(center=(0.005, 0.005), radius=0.002, material=fdfd.Material(name="rod", epsilon=8.9))
+cell.mesh(resolution=(32, 32))
+bands = cell.sweep(kpoints=[(0, 0), (0.25, 0), (0.5, 0)], num_modes=4, tracking=True)
+print(bands.frequencies)  # Hz, indexed by wavevector and native mode
+bands.plot_dispersion().savefig("bands.png")
 ```
 
-Only if you want NVIDIA GPU acceleration, install **one** optional CUDA extra:
+Use a denser path or a grid in the zone to study sampled gaps. Omit
+`periodic_axes` for a closed cavity and call `solve(num_modes=4)`.
 
-```sh
-python -m pip install "fdfd[cuda12]"  # optional CUDA 12 support
-python -m pip install "fdfd[cuda13]"  # optional CUDA 13 support
-```
+## Inspect results
 
-Choose the extra matching your NVIDIA CUDA environment. Both extras install
-CuPy and NVIDIA cuDSS for custom GPU-accelerated eigenvalue solving and accelerated
-direct solves. The universal `py3-none-any` wheel includes the custom CUDA kernel
-source; CuPy compiles it on first GPU use. A CPU installation needs no CUDA
-dependencies or compiler. CUDA execution requires a compatible NVIDIA GPU and
-driver; see [Acceleration](docs/acceleration.rst) for requirements.
+Open `fdfd.load("guide.h5")` in Python, run `fdfd inspect guide.h5` to read
+the header, or `fdfd view guide.h5` to inspect fields. The
+[viewer](docs/viewer.rst) provides a case and mode selector, field components,
+mesh and material overlays, dispersion, probes, and numerical diagnostics.
 
-Select `device="hybrid"` for GPU factorization/Arnoldi with CPU Ritz extraction,
-`device="gpu"` for resident CUDA Ritz extraction, or `device="cpu"` for SciPy.
-`device="auto"` tries hybrid and warns before CPU fallback; resident GPU execution
-is selected only explicitly. Unavailable explicit hybrid/GPU requests raise an
-error. `device="cuda"` remains a compatibility alias for `gpu`; results retain
-`info.device="cuda"` for that path. For scattering direct solves, `gpu` and
-`hybrid` both use cuDSS; there is no Ritz extraction in the direct stage.
-
-In our own [hybrid versus resident GPU benchmark](https://github.com/SolverNotConverging/Electromagnetics-FEM/blob/main/benchmarks/resident_comparison/results/2026-10-16/REPORT.rst), the two paths achieved
-very similar eigenvalue-stage times for the tested small Ritz systems (`ncv=80`).
-The dense Ritz matrix is quick to solve on CPU, so moving that step to GPU gives
-little benefit; hybrid was often faster. This is why `auto` prefers hybrid.
-The comparison used FEM periodic cells on Titan RTX; results depend on the
-problem, subspace size and hardware.
-
-For a source checkout, use `python -m pip install -e .` or
-`python -m pip install -e ".[cuda12]"` (alternatively `cuda13`). `uv sync` also
-installs the test and lint tools.
-
-## Use
-
-- `examples/` has runnable scripts for every solver; each saves its results to
-  an `outputs/` folder next to it.
-- Documentation: `docs/` (build with `sphinx-build docs docs/_build/html`).
-  Start with *Getting started* and *Conventions* (SI units, `exp(+iωt)`,
-  `exp(-iβz)`, Yee staggering).
-- `CHANGELOG.md` lists the 2.0 changes and a migration table from 1.x.
-
-- [CUDA versus SciPy benchmarks: RTX 4070 Laptop / i9](docs/benchmarks/cuda_vs_scipy.rst)
+![Magnitude of Ey in a dielectric waveguide on a Yee grid](docs/_static/waveguide_viewer.png)
 
 ## Develop
 
 ```sh
-uv sync
-uv run pytest                 # FDFD_TEST_CUDA=1: GPU tests; FDFD_RUN_EXAMPLES=1 (or =all, incl. slow 3D): examples
-uv run ruff check . && uv run ruff format --check .
-uv run pre-commit install
+uv sync --group docs
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run --group docs sphinx-build -W docs docs/_build/html
 ```
 
-## License
+Set `FDFD_RUN_EXAMPLES=all` to exercise every solver script and
+`FDFD_TEST_CUDA=1` on a CUDA host with cuDSS. Examples save results in
+their own `outputs` directories. Pass `--show` to open the viewer.
+See [conventions](docs/conventions.rst), [benchmarks](benchmarks/README.md)
+and the [changelog](CHANGELOG.md) for the 3.0 API and archive changes.
 
-MIT; see `LICENSE`.
+MIT licensed. See [LICENSE](LICENSE).

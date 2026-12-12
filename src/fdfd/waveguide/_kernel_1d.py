@@ -64,7 +64,17 @@ class WaveguideKernel1D(WaveguideKernel):
             h_to_e = editable.tocsr()
         return e_to_h, h_to_e
 
-    def solve(self, num_modes, sigma, *, polarizations=("TE", "TM"), tol=0.0, device="cpu", method="arpack"):
+    def solve(
+        self,
+        num_modes,
+        sigma,
+        *,
+        polarizations=("TE", "TM"),
+        tol=0.0,
+        device="cpu",
+        method="arpack",
+        **options,
+    ):
         """Return a :class:`ModeSolution` per requested polarization."""
         materials, masks = self._effective_materials_and_masks()
         _, pec_yy, pec_zz, _, pmc_yy, pmc_zz = masks
@@ -81,7 +91,9 @@ class WaveguideKernel1D(WaveguideKernel):
         for polarization in polarizations:
             omega, free, size = operators[polarization]
             reduced = omega[free][:, free]
-            pairs = eigs.solve(reduced, k=num_modes, sigma=sigma, tol=tol, device=device, method=method)
+            pairs = eigs.solve(
+                reduced, k=num_modes, sigma=sigma, tol=tol, device=device, method=method, **options
+            )
             order = np.argsort(np.real(pairs.values))
             values = pairs.values[order]
             primary = np.zeros((size, num_modes), dtype=complex)

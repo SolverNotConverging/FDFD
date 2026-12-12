@@ -92,8 +92,8 @@ def probe_hybrid_available():
 def _resident_pairs(A, B, *, k, sigma, tol, ncv, v0, max_restarts, random_seed, device="cuda"):
     from ._gpu_arnoldi import iterate_hybrid_device
     from ._gpu_resident_arnoldi import iterate_device
-    from ._gpu_validation import positive_integer
     from .eigs import _norm_estimate, _perturbed
+    from .validation import positive_integer
 
     cp, csr_matrix, factor_type = _runtime()
     A = csc_matrix(A, dtype=np.complex128)
