@@ -103,4 +103,6 @@ their own `outputs` directories. Pass `--show` to open the viewer.
 See [conventions](docs/conventions.rst), [benchmarks](benchmarks/README.md)
 and the [changelog](CHANGELOG.md) for the 3.0 API and archive changes.
 
-MIT licensed. See [LICENSE](LICENSE).
+## License
+
+FDFD is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
