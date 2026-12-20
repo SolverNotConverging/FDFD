@@ -105,4 +105,4 @@ and the [changelog](CHANGELOG.md) for the 3.0 API and archive changes.
 
 ## License
 
-FDFD is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
+FDFD is licensed under the [MIT License](LICENSE).
